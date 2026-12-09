@@ -47,6 +47,10 @@ const STOPPED: &[&str] = &[
     "library is deprecated",
     "crate is deprecated",
     "project has been deprecated",
+    "repository has been deprecated",
+    "library has been deprecated",
+    "package has been deprecated",
+    "in maintenance mode",
     "been discontinued",
     "is discontinued",
     "is abandoned",
@@ -80,6 +84,7 @@ const INSTEAD: &[&str] = &[
     "successor",
     "continued",
     "maintained fork",
+    "new version available",
 ];
 
 /// Here the project talks about another one.
@@ -239,7 +244,7 @@ mod tests {
         assert!(read("## Maintainers wanted\n\nWrite to me.").is_some());
     }
 
-    /// The openings of OrbTk, conrod and nphysics.
+    /// From the READMEs of OrbTk, conrod, gfx, Cleave.js and nphysics.
     #[test]
     fn real_goodbyes() {
         for text in [
@@ -249,6 +254,12 @@ mod tests {
         ] {
             assert_eq!(read(text), Some((vec![], false)), "{text}");
         }
+        let gfx = "## gfx-hal deprecation
+
+As of v0.9, gfx-hal is now in maintenance mode. It was                    mainly driven by [wgpu](https://github.com/gfx-rs/wgpu).";
+        assert_eq!(read(gfx), Some((vec![], false)));
+        let cleave = "Kindly note that this library has been deprecated. Please explore the new                       version available at: [cleave-zen](https://github.com/nosir/cleave-zen).";
+        assert_eq!(read(cleave), Some((vec!["nosir/cleave-zen".into()], false)));
         let nphysics = "**This crate is now passively-maintained. It is being superseded by \
                         the [Rapier](https://rapier.rs) project.**";
         assert_eq!(read(nphysics), Some((vec![], true)));

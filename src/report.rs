@@ -75,6 +75,9 @@ impl Item {
         }
         if let Some(notice) = &project.notice {
             row(&mut out, "README", &format!("\"{}\"", notice.quote));
+            for name in &notice.moved_to {
+                row(&mut out, "points to", &format!("https://github.com/{name}"));
+            }
         }
         relatives(&mut out, "Carried on by", &self.decision.successors);
         relatives(&mut out, "Also active", &self.decision.leads);
@@ -112,6 +115,11 @@ impl Item {
             .release
             .as_ref()
             .map(|(day, tag)| json!({ "day": day, "tag": tag }));
+        let points_to: Vec<String> = project
+            .notice
+            .iter()
+            .flat_map(|n| n.moved_to.iter().map(Name::to_string))
+            .collect();
         let issues: Vec<Value> = self
             .evidence
             .questions
@@ -132,6 +140,7 @@ impl Item {
             "last_commit_by_person": last,
             "release": release,
             "readme_notice": project.notice.as_ref().map(|n| &n.quote),
+            "readme_points_to": points_to,
             "successors": relatives(&self.decision.successors),
             "leads": relatives(&self.decision.leads),
             "issues": issues,
@@ -157,6 +166,12 @@ impl Item {
         }
         if let Some(notice) = &project.notice {
             let _ = writeln!(out, "- README: \"{}\"", escape(&notice.quote));
+            for name in &notice.moved_to {
+                let _ = writeln!(
+                    out,
+                    "- README points to [{name}](https://github.com/{name})"
+                );
+            }
         }
         for (title, list) in [
             ("Carried on by", &self.decision.successors),

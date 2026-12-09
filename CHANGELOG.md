@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Say "1 project", not "1 projects", while checking.
+
 ## 0.1.0 - 2026-12-09
 
 First release.

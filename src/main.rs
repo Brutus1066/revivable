@@ -136,7 +136,12 @@ fn search(options: Search) -> Result<String, String> {
     let api = Api::new(token()?);
     let (names, total) = collect::search(&api, &filter, options.limit as usize)?;
     if std::io::stderr().is_terminal() && !names.is_empty() {
-        eprintln!("Checking {} projects...", names.len());
+        let noun = if names.len() == 1 {
+            "project"
+        } else {
+            "projects"
+        };
+        eprintln!("Checking {} {noun}...", names.len());
     }
     let mut items = assess(&api, &names, &today)?;
     items.sort_by_key(|item| {

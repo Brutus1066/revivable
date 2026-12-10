@@ -8,7 +8,21 @@ Popular projects go quiet all the time, and the person who picks one up is often
 
 ## Install
 
-Download a file for Windows or Linux from [Releases](https://github.com/Brutus1066/revivable/releases), or build it with Rust 1.89 or newer:
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Brutus1066/revivable/main/install.ps1 | iex
+```
+
+On Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Brutus1066/revivable/main/install.sh | sh
+```
+
+Both download the newest release, check its SHA-256, and put `revivable` on your PATH so it runs from any terminal: `%LOCALAPPDATA%\Programs\revivable` on Windows, `~/.local/bin` on Linux. Run them again to update. No administrator rights needed.
+
+Or download a file from [Releases](https://github.com/Brutus1066/revivable/releases), or build it with Rust 1.89 or newer, on any system:
 
 ```sh
 cargo install revivable --locked
@@ -32,18 +46,24 @@ revivable search --language go --topic cli --min-stars 1000
 
 ```
 WORTH A LOOK
-  chriswalz/bit  6094 stars, last commit 2023-02-21, Apache-2.0
+  chriswalz/bit  6095 stars, last commit 2023-02-21, Apache-2.0
+      https://github.com/chriswalz/bit
       Bit is a modern Git CLI
   abiosoft/ishell  1758 stars, last commit 2021-06-03, MIT
+      https://github.com/abiosoft/ishell
       Library for creating interactive cli applications.
       Also active: dolthub/ishell, john-dowling-disk-archive/ishell
 
 MOVED ON
-  wallix/awless  4957 stars, last commit 2018-12-10, Apache-2.0
+  wallix/awless  4956 stars, last commit 2018-12-10, Apache-2.0
+      https://github.com/wallix/awless
       theazz/awless-ro contains its commits and carries it on.
+      Now at https://github.com/theazz/awless-ro
 ```
 
 (shortened)
+
+Every project comes with its link, and so does whoever carries it on. Most terminals open a link when you Ctrl+click it.
 
 Words search names, descriptions and READMEs: `revivable search terminal music`.
 

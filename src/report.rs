@@ -22,6 +22,10 @@ impl Item {
         name.map(Name::to_string).unwrap_or_default()
     }
 
+    fn url(&self) -> String {
+        url(&self.name())
+    }
+
     fn last_commit(&self) -> String {
         let project = &self.evidence.project;
         match (project.last_by_person(), project.commits.last()) {
@@ -59,6 +63,7 @@ impl Item {
         let mut out = format!("{}  {}\n", label(self.decision.verdict), self.name());
         wrap(&mut out, 4, &self.decision.reason);
         out.push('\n');
+        row(&mut out, "repo", &self.url());
         if !project.description.is_empty() {
             row(&mut out, "about", &project.description);
         }
@@ -76,7 +81,7 @@ impl Item {
         if let Some(notice) = &project.notice {
             row(&mut out, "README", &format!("\"{}\"", notice.quote));
             for name in &notice.moved_to {
-                row(&mut out, "points to", &format!("https://github.com/{name}"));
+                row(&mut out, "points to", &url(name));
             }
         }
         relatives(&mut out, "Carried on by", &self.decision.successors);
@@ -101,6 +106,7 @@ impl Item {
             };
             json!({
                 "name": r.name.to_string(),
+                "url": url(&r.name),
                 "stars": r.stars,
                 "last_commit": r.day,
                 "tie": tie_id(r.tie),
@@ -128,6 +134,7 @@ impl Item {
             .collect();
         json!({
             "name": self.name(),
+            "url": self.url(),
             "verdict": plain_label(self.decision.verdict).to_lowercase().replace(' ', "_"),
             "reason": self.decision.reason,
             "description": project.description,
@@ -211,6 +218,8 @@ pub fn list(items: &[Item], total: u64) -> String {
             item.last_commit(),
             clean(item.licence())
         );
+        let dim = Style::new().dimmed();
+        let _ = writeln!(out, "      {dim}{}{dim:#}", item.url());
         let detail = match verdict {
             Verdict::WorthALook => &project.description,
             _ => &item.decision.reason,
@@ -222,6 +231,11 @@ pub fn list(items: &[Item], total: u64) -> String {
             let leads = item.decision.leads.iter().take(3);
             let names: Vec<String> = leads.map(|r| r.name.to_string()).collect();
             wrap(&mut out, 6, &format!("Also active: {}", names.join(", ")));
+        }
+        if verdict == Verdict::MovedOn
+            && let Some(successor) = item.decision.successors.first()
+        {
+            let _ = writeln!(out, "      Now at {}", url(&successor.name));
         }
     }
     let _ = match items.len() as u64 {
@@ -287,12 +301,17 @@ fn relatives(out: &mut String, title: &str, list: &[Relative]) {
     }
     let _ = writeln!(out, "\n    {title}");
     for relative in list.iter().take(MAX_RELATIVES) {
-        let _ = writeln!(out, "      https://github.com/{}", relative.name);
+        let _ = writeln!(out, "      {}", url(&relative.name));
         let _ = writeln!(out, "        {}", describe(relative));
     }
     if list.len() > MAX_RELATIVES {
         let _ = writeln!(out, "      and {} more", list.len() - MAX_RELATIVES);
     }
+}
+
+/// The project's page on GitHub. Most terminals let you open it with a click.
+fn url(name: &impl std::fmt::Display) -> String {
+    format!("https://github.com/{name}")
 }
 
 fn count(number: u64, what: &str) -> String {
@@ -362,6 +381,49 @@ mod tests {
             escape("@me <b> [x](y) #1"),
             "@<!-- -->me \\<b\\> \\[x\\](y) \\#1"
         );
+    }
+
+    #[test]
+    fn every_project_has_its_link() {
+        use crate::verdict::{Commit, Project, decide};
+        let name = |n| Name::parse(n).unwrap();
+        let evidence = Evidence {
+            project: Project {
+                name: Some(name("old/tool")),
+                licence: Some("MIT".into()),
+                commits: vec![Commit {
+                    sha: "a".into(),
+                    day: "2020-01-01".into(),
+                    title: "t".into(),
+                    is_bot: false,
+                }],
+                ..Project::default()
+            },
+            relatives: vec![Relative {
+                name: name("new/tool"),
+                stars: 50,
+                is_archived: false,
+                day: Some("2026-11-01".into()),
+                tie: Tie::SameHistory,
+            }],
+            ..Evidence::default()
+        };
+        let decision = decide(&evidence, "2025-12-08");
+        assert_eq!(decision.verdict, Verdict::MovedOn);
+        let item = Item { evidence, decision };
+        let list = list(std::slice::from_ref(&item), 1);
+        assert!(list.contains("https://github.com/old/tool"), "{list}");
+        assert!(
+            list.contains("Now at https://github.com/new/tool"),
+            "{list}"
+        );
+        assert!(
+            item.text()
+                .contains("repo      https://github.com/old/tool")
+        );
+        let json = item.json();
+        assert_eq!(json["url"], "https://github.com/old/tool");
+        assert_eq!(json["successors"][0]["url"], "https://github.com/new/tool");
     }
 
     #[test]

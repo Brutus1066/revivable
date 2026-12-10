@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-10
 
+- Every result shows its GitHub link, and a project that moved on shows where it went.
+- JSON has a `url` for each project, successor and lead.
+- Installers for Windows and Linux put `revivable` on your PATH, after checking the download's SHA-256.
 - Say "1 project", not "1 projects", while checking.
 
 ## 0.1.0 - 2026-12-09

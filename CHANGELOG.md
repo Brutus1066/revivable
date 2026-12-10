@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The Windows installer keeps entries such as `%USERPROFILE%\bin` in your PATH as they are, and no longer uses GitHub's API, whose hourly limit could stop it.
+
 ## 0.2.0 - 2026-12-10
 
 - Every result shows its GitHub link, and a project that moved on shows where it went.

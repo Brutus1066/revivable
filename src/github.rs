@@ -43,8 +43,38 @@ impl Api {
     }
 }
 
+/// GitHub's GraphQL API often fails once under load and then answers. Only
+/// reads are sent, so asking again is safe.
+const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(6)];
+
 impl Graph for Api {
     fn ask(&self, query: &str) -> Result<Answer, String> {
+        let mut waits = WAITS.iter();
+        loop {
+            let (status, body) = match self.send(query) {
+                Ok(reply) => reply,
+                Err(e) => match waits.next() {
+                    Some(wait) => {
+                        std::thread::sleep(*wait);
+                        continue;
+                    }
+                    None => return Err(e),
+                },
+            };
+            let answer = read(status, &body);
+            if is_busy(status, &answer)
+                && let Some(wait) = waits.next()
+            {
+                std::thread::sleep(*wait);
+                continue;
+            }
+            return answer;
+        }
+    }
+}
+
+impl Api {
+    fn send(&self, query: &str) -> Result<(u16, Vec<u8>), String> {
         let response = self
             .agent
             .post("https://api.github.com/graphql")
@@ -59,8 +89,19 @@ impl Graph for Api {
             .take(MAX_BODY)
             .read_to_end(&mut body)
             .map_err(|e| format!("GitHub's answer was cut off: {e}"))?;
-        read(status, &body)
+        Ok((status, body))
     }
+}
+
+/// A failure that asking again may cure: a gateway error, or GitHub giving up
+/// on part of the query in time.
+fn is_busy(status: u16, answer: &Result<Answer, String>) -> bool {
+    let timed_out = |text: &str| text.to_lowercase().contains("timeout");
+    matches!(status, 502..=504)
+        || match answer {
+            Ok(answer) => answer.problem.as_deref().is_some_and(timed_out),
+            Err(e) => timed_out(e),
+        }
 }
 
 pub fn read(status: u16, body: &[u8]) -> Result<Answer, String> {
@@ -68,7 +109,13 @@ pub fn read(status: u16, body: &[u8]) -> Result<Answer, String> {
         200 => {}
         401 => return Err("GitHub rejected the token".into()),
         403 | 429 => return Err("GitHub is limiting requests; wait a few minutes".into()),
-        502 | 504 => return Err("GitHub took too long to answer; try a smaller --limit".into()),
+        502..=504 => {
+            return Err(
+                "GitHub is too busy to answer, even after three tries; try again in a \
+                        minute, or search with a smaller --limit"
+                    .into(),
+            );
+        }
         _ => return Err(format!("GitHub answered with status {status}")),
     }
     let mut answer: Value =
@@ -145,6 +192,19 @@ mod tests {
         ] {
             assert!(read(status, body).is_err());
         }
+    }
+
+    #[test]
+    fn asks_again_only_when_it_may_help() {
+        let ok = |body: &[u8]| read(200, body);
+        assert!(is_busy(502, &read(502, b"")));
+        assert!(is_busy(504, &read(504, b"<html>")));
+        let timeout = br#"{"data":{"a":null},"errors":[{"message":"Timeout on validation"}]}"#;
+        assert!(is_busy(200, &ok(timeout)));
+        assert!(!is_busy(200, &ok(br#"{"data":{"a":1}}"#)));
+        assert!(!is_busy(401, &read(401, b"")));
+        let missing = br#"{"data":{"a":null},"errors":[{"type":"NOT_FOUND","message":"x"}]}"#;
+        assert!(!is_busy(200, &ok(missing)));
     }
 
     #[test]

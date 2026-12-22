@@ -135,3 +135,52 @@ fn a_missing_repository_is_none() {
     let name = Name::parse("old/tool").unwrap();
     assert_eq!(assess(&fake, &[name], SINCE).unwrap(), [None]);
 }
+
+/// Answers every topic search with the same three repositories and one of the
+/// topic's own.
+struct Topics;
+
+impl Graph for Topics {
+    fn ask(&self, query: &str) -> Result<Answer, String> {
+        let node = |name: &str, language: Value| json!({ "nameWithOwner": name, "description": "", "primaryLanguage": language });
+        let rust = json!({ "name": "Rust" });
+        let mut data = json!({});
+        for i in 0..query.matches("search(").count() {
+            let topic = query.split("topic:\\\"").nth(i + 1).unwrap();
+            let topic = topic.split('\\').next().unwrap();
+            data[format!("t{i}")] = json!({ "nodes": [
+                node("a/shared", rust.clone()),
+                node(&format!("a/{topic}"), rust.clone()),
+                node("a/awesome-things", rust.clone()),
+                node("a/only-text", Value::Null),
+            ] });
+        }
+        Ok(Answer {
+            data,
+            problem: None,
+        })
+    }
+}
+
+#[test]
+fn find_mixes_kinds_and_topics() {
+    use revivable::collect::{Filter, search_kinds};
+    let kinds = ["osint", "business"].map(|name| revivable::kinds::parse(name).unwrap());
+    let mixed = search_kinds(&Topics, &kinds, &Filter::default(), 1000).unwrap();
+    let topics = kinds[0].topics.len() + kinds[1].topics.len();
+    // The shared one comes once, and both lists are left out once.
+    assert_eq!(mixed.found.len(), topics + 1);
+    assert_eq!(mixed.left_out, 2);
+    // Each keeps the topic it came from, and the kinds take turns.
+    for (name, topic) in &mixed.found {
+        assert!(
+            name.repo == "shared" || name.repo == *topic,
+            "{name} {topic}"
+        );
+    }
+    let is_osint = |i: usize| kinds[0].topics.contains(&mixed.found[i].1);
+    assert!(is_osint(0) && !is_osint(1) && is_osint(2) && !is_osint(3));
+
+    let few = search_kinds(&Topics, &kinds, &Filter::default(), 3).unwrap();
+    assert_eq!(few.found.len(), 3);
+}

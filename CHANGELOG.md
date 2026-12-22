@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 - 2026-12-22
 
+- New: `find` brings a mix of quiet projects of one or more kinds: osint, business, privacy, selfhosted, developer and data. It takes turns between many GitHub topics and leaves out lists of links and courses. `--active` finds living projects instead.
+- New: a menu when you type `revivable` on its own. Pick a number from the list to see everything about that project, or save a report.
+- New: what people did in the last year (issues, pull requests, forks), and projects that people still ask for come first. `--sort stars` brings back the old order.
+- New: website, topics, what the licence allows, tests, automatic checks and Docker file, and links to the issues.
+- New: `--archived` for projects their owner has archived.
+- Fixed: a small fork of a very popular project was called its successor. A successor now also needs one star for every 1000 of the project.
+- Smaller requests to GitHub, so that large searches time out less often.
+- JSON has new fields; none were removed or renamed. The text output has changed.
 - The Windows installer keeps entries such as `%USERPROFILE%\bin` in your PATH as they are, and no longer uses GitHub's API, whose hourly limit could stop it.
 
 ## 0.2.0 - 2026-12-10

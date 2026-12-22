@@ -1,14 +1,14 @@
 [package]
 name = "revivable"
-version = "0.2.0"
+version = "1.0.0"
 authors = ["LAZYFROG"]
 edition = "2024"
 rust-version = "1.89"
-description = "Find abandoned open-source projects on GitHub worth reviving, and see whether someone already carries them on."
+description = "Find abandoned GitHub projects worth reviving: OSINT, business and other tools, who still wants them, and who already carries them on."
 repository = "https://github.com/Brutus1066/revivable"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-keywords = ["github", "abandoned", "unmaintained", "fork", "open-source"]
+keywords = ["github", "abandoned", "osint", "business", "open-source"]
 categories = ["command-line-utilities"]
 include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE-*"]
 

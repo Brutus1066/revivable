@@ -24,6 +24,9 @@ fn wrong_usage() {
         &["search", "--limit", "0"],
         &["search", "--limit", "101"],
         &["search", "--quiet-years", "0"],
+        &["find", "games"],
+        &["find", "osint", "--active", "--quiet-years", "2"],
+        &["find", "--limit", "0"],
     ] {
         assert_eq!(run(args).status.code(), Some(2), "{args:?}");
     }
@@ -31,7 +34,7 @@ fn wrong_usage() {
 
 #[test]
 fn says_how_to_log_in() {
-    for args in [&["check", "a/b"][..], &["search"]] {
+    for args in [&["check", "a/b"][..], &["search"], &["find", "osint"]] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());

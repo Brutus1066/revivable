@@ -6,6 +6,9 @@ use crate::notice::Notice;
 /// A successor needs this many stars, so that a private copy with some new
 /// commits does not count as one.
 const MIN_STARS: u64 = 10;
+/// And one for every this many stars of the project: 28 stars do not take over
+/// from 268,000.
+const STARS_PER_STAR: u64 = 1000;
 const MIN_AHEAD: u64 = 10;
 /// With fewer recent commits than this, the last thing to happen may have been
 /// the goodbye itself.
@@ -19,6 +22,37 @@ pub struct Commit {
     pub is_bot: bool,
 }
 
+/// How many, or `is_more` when only the newest were read and all of them count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub count: u64,
+    pub is_more: bool,
+}
+
+/// What people other than bots did in the last year, whether or not anyone
+/// answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Demand {
+    pub issues: Tally,
+    pub pulls: Tally,
+    pub forks: Tally,
+}
+
+impl Demand {
+    /// For sorting. Forks are left out: many are made and never touched.
+    pub fn asked(&self) -> u64 {
+        self.issues.count + self.pulls.count
+    }
+}
+
+/// What the main folder holds that makes starting easier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Setup {
+    pub tests: bool,
+    pub ci: bool,
+    pub container: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
     pub name: Option<Name>,
@@ -30,6 +64,11 @@ pub struct Project {
     /// GitHub's SPDX name. `NOASSERTION` means a file it does not recognise.
     pub licence: Option<String>,
     pub is_archived: bool,
+    /// Only a http or https address.
+    pub homepage: Option<String>,
+    pub topics: Vec<String>,
+    pub demand: Demand,
+    pub setup: Setup,
     pub parent: Option<Name>,
     /// The newest on the default branch, newest first.
     pub commits: Vec<Commit>,
@@ -91,13 +130,14 @@ impl Relative {
         !self.is_archived && self.day.as_deref().is_some_and(|day| day >= since)
     }
 
-    fn carries_on(&self, since: &str) -> bool {
+    fn carries_on(&self, project_stars: u64, since: &str) -> bool {
+        let min_stars = MIN_STARS.max(project_stars / STARS_PER_STAR);
         self.is_active(since)
             && match self.tie {
                 Tie::ReadmePoints | Tie::Original => true,
-                Tie::SameHistory => self.stars >= MIN_STARS,
+                Tie::SameHistory => self.stars >= min_stars,
                 Tie::Fork { ahead } => {
-                    self.stars >= MIN_STARS && ahead.is_some_and(|ahead| ahead >= MIN_AHEAD)
+                    self.stars >= min_stars && ahead.is_some_and(|ahead| ahead >= MIN_AHEAD)
                 }
                 Tie::NamesIt => false,
             }
@@ -150,8 +190,10 @@ pub fn decide(evidence: &Evidence, since: &str) -> Decision {
         let is_pointed_to = relative.tie == Tie::ReadmePoints;
         (!is_pointed_to, std::cmp::Reverse(relative.stars))
     });
-    let (successors, leads): (Vec<_>, Vec<_>) =
-        relatives.into_iter().partition(|r| r.carries_on(since));
+    let stars = evidence.project.stars;
+    let (successors, leads): (Vec<_>, Vec<_>) = relatives
+        .into_iter()
+        .partition(|r| r.carries_on(stars, since));
     let (verdict, reason) = judge(evidence, since, &successors, &leads);
     Decision {
         verdict,
@@ -295,6 +337,23 @@ mod tests {
         ] {
             assert_eq!(with(weak), Verdict::WorthALook);
         }
+    }
+
+    #[test]
+    fn a_tiny_fork_does_not_take_over_a_giant() {
+        let mut evidence = quiet();
+        evidence.project.stars = 268_014;
+        let mut fork = relative(28, "2026-05-27", Tie::Fork { ahead: Some(152) });
+        evidence.relatives = vec![fork.clone()];
+        let decision = decide(&evidence, SINCE);
+        assert_eq!(decision.verdict, Verdict::WorthALook);
+        assert_eq!(decision.leads.len(), 1, "still shown");
+        fork.stars = 268;
+        evidence.relatives = vec![fork];
+        assert_eq!(verdict(&evidence), Verdict::MovedOn);
+        // The README's word counts, however small the new home is.
+        evidence.relatives = vec![relative(0, "2026-05-27", Tie::ReadmePoints)];
+        assert_eq!(verdict(&evidence), Verdict::MovedOn);
     }
 
     #[test]

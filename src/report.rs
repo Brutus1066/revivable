@@ -1,8 +1,9 @@
 //! What the user sees.
 
+use crate::licence;
 use crate::name::Name;
 use crate::notice::shorten;
-use crate::verdict::{Decision, Evidence, Relative, Tie, Verdict};
+use crate::verdict::{Decision, Evidence, Relative, Tally, Tie, Verdict};
 use anstyle::{AnsiColor, Style};
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -14,6 +15,8 @@ const MAX_QUESTIONS: usize = 5;
 pub struct Item {
     pub evidence: Evidence,
     pub decision: Decision,
+    /// The topic `find` found it under.
+    pub topic: Option<&'static str>,
 }
 
 impl Item {
@@ -57,6 +60,103 @@ impl Item {
         }
     }
 
+    /// What people did in the last year, answered or not.
+    fn demand(&self) -> String {
+        let demand = &self.evidence.project.demand;
+        let parts: Vec<String> = [
+            (demand.issues, "new issue"),
+            (demand.pulls, "pull request"),
+            (demand.forks, "fork"),
+        ]
+        .into_iter()
+        .filter(|(tally, _)| tally.count > 0)
+        .map(|(Tally { count: n, is_more }, what)| {
+            if is_more {
+                format!("at least {}", count(n, what))
+            } else {
+                count(n, what)
+            }
+        })
+        .collect();
+        if parts.is_empty() {
+            "no new issues, pull requests or forks".into()
+        } else {
+            parts.join(", ")
+        }
+    }
+
+    fn setup(&self) -> String {
+        let setup = &self.evidence.project.setup;
+        let parts: Vec<&str> = [
+            (setup.tests, "a tests folder"),
+            (setup.ci, "automatic checks"),
+            (setup.container, "a Docker file"),
+        ]
+        .into_iter()
+        .filter_map(|(has, what)| has.then_some(what))
+        .collect();
+        parts.join(", ")
+    }
+
+    /// Without what could not be read, a zero would be a claim.
+    fn is_read(&self) -> bool {
+        self.evidence.project.last_by_person().is_some() || self.evidence.problem.is_none()
+    }
+
+    fn brief(&self, out: &mut String, number: usize) {
+        let project = &self.evidence.project;
+        let verdict = self.decision.verdict;
+        let (bold, dim) = (Style::new().bold(), Style::new().dimmed());
+        let topic = self.topic.map(|t| format!("  {dim}{t}{dim:#}"));
+        let _ = writeln!(
+            out,
+            " {number:>3}. {bold}{}{bold:#}{}",
+            self.name(),
+            topic.unwrap_or_default()
+        );
+        let _ = writeln!(out, "      {}", url(&self.name()));
+        if !project.description.is_empty() {
+            wrap(out, 6, &shorten(&project.description, 160));
+        }
+        if !matches!(verdict, Verdict::WorthALook | Verdict::StillActive) {
+            wrap(out, 6, &self.decision.reason);
+        }
+        if self.is_read() {
+            let facts = format!("{}, {}", self.facts(), self.licence());
+            wrap(out, 6, &facts);
+            let last = format!(
+                "Last commit {}. Last year: {}",
+                self.last_commit(),
+                self.demand()
+            );
+            wrap(out, 6, &last);
+        }
+        if let Some(page) = &project.homepage {
+            wrap(out, 6, &format!("Website {page}"));
+        }
+        // A living project's forks are not news.
+        if verdict == Verdict::StillActive {
+            return;
+        }
+        if let Some(next) = self.decision.successors.first() {
+            let _ = writeln!(out, "      Now at {}", url(&next.name));
+            return;
+        }
+        let leads = &self.decision.leads;
+        let notable: Vec<&Relative> = leads.iter().filter(|r| is_notable(r)).take(2).collect();
+        for r in &notable {
+            let _ = writeln!(out, "      Also active: {}", url(&r.name));
+        }
+        let rest = leads.len() - notable.len();
+        if rest > 0 {
+            let other = if notable.is_empty() { "" } else { "other " };
+            let _ = writeln!(out, "      {} with recent commits", {
+                let noun = if rest == 1 { "copy" } else { "copies" };
+                format!("{rest} {other}small {noun}")
+            });
+        }
+    }
+
     /// Everything about one project.
     pub fn text(&self) -> String {
         let project = &self.evidence.project;
@@ -67,8 +167,25 @@ impl Item {
         if !project.description.is_empty() {
             row(&mut out, "about", &project.description);
         }
+        if let Some(page) = &project.homepage {
+            row(&mut out, "website", page);
+        }
+        if !project.topics.is_empty() {
+            let topics: Vec<&str> = project.topics.iter().take(10).map(String::as_str).collect();
+            row(&mut out, "topics", &topics.join(", "));
+        }
         row(&mut out, "facts", &self.facts());
-        row(&mut out, "licence", self.licence());
+        let licence = match licence::meaning(self.licence()) {
+            Some(meaning) => format!("{}: {meaning}", self.licence()),
+            None => self.licence().to_string(),
+        };
+        row(&mut out, "licence", &licence);
+        if self.is_read() {
+            row(&mut out, "last year", &self.demand());
+        }
+        if !self.setup().is_empty() {
+            row(&mut out, "has", &self.setup());
+        }
         let title = project.last_by_person().map_or("", |c| c.title.as_str());
         let commit = format!("{}  {title}", self.last_commit());
         row(&mut out, "commit", &shorten(&commit, 72));
@@ -90,8 +207,8 @@ impl Item {
             out.push_str("\n    Asked in its issues\n");
             for question in self.evidence.questions.iter().take(MAX_QUESTIONS) {
                 let title = shorten(&question.title, 60);
-                let line = format!("#{}  {}  {title}", question.number, question.day);
-                wrap(&mut out, 6, &line);
+                wrap(&mut out, 6, &format!("{}  {title}", question.day));
+                let _ = writeln!(out, "        {}/issues/{}", self.url(), question.number);
             }
         }
         out
@@ -126,11 +243,16 @@ impl Item {
             .iter()
             .flat_map(|n| n.moved_to.iter().map(Name::to_string))
             .collect();
+        let tally = |t: Tally| json!({ "count": t.count, "or_more": t.is_more });
+        let demand = &project.demand;
         let issues: Vec<Value> = self
             .evidence
             .questions
             .iter()
-            .map(|q| json!({ "number": q.number, "day": q.day, "title": q.title }))
+            .map(|q| {
+                let url = format!("{}/issues/{}", self.url(), q.number);
+                json!({ "number": q.number, "url": url, "day": q.day, "title": q.title })
+            })
             .collect();
         json!({
             "name": self.name(),
@@ -138,11 +260,25 @@ impl Item {
             "verdict": plain_label(self.decision.verdict).to_lowercase().replace(' ', "_"),
             "reason": self.decision.reason,
             "description": project.description,
+            "found_under": self.topic,
+            "website": project.homepage,
+            "topics": project.topics,
+            "last_year": {
+                "issues": tally(demand.issues),
+                "pull_requests": tally(demand.pulls),
+                "forks": tally(demand.forks),
+            },
+            "has": {
+                "tests": project.setup.tests,
+                "automatic_checks": project.setup.ci,
+                "docker": project.setup.container,
+            },
             "stars": project.stars,
             "open_issues": project.open_issues,
             "language": project.language,
             "size_kb": project.size_kb,
             "licence": project.licence,
+            "licence_meaning": project.licence.as_deref().and_then(licence::meaning),
             "archived": project.is_archived,
             "last_commit_by_person": last,
             "release": release,
@@ -168,6 +304,15 @@ impl Item {
         let _ = writeln!(out, "- {}", escape(&self.facts()));
         let _ = writeln!(out, "- Licence: {}", escape(self.licence()));
         let _ = writeln!(out, "- Last commit by a person: {}", self.last_commit());
+        if self.is_read() {
+            let _ = writeln!(out, "- In the last year: {}", self.demand());
+        }
+        if !self.setup().is_empty() {
+            let _ = writeln!(out, "- Has {}", self.setup());
+        }
+        if let Some(page) = &project.homepage {
+            let _ = writeln!(out, "- Website: {}", escape(page));
+        }
         if let Some((day, tag)) = &project.release {
             let _ = writeln!(out, "- Last release: {day}, {}", escape(tag));
         }
@@ -191,65 +336,40 @@ impl Item {
         }
         for q in self.evidence.questions.iter().take(MAX_QUESTIONS) {
             let title = escape(&q.title);
-            let _ = writeln!(out, "- Issue {} from {}: {title}", q.number, q.day);
+            let link = format!("https://github.com/{name}/issues/{}", q.number);
+            let _ = writeln!(
+                out,
+                "- [Issue {}]({link}) from {}: {title}",
+                q.number, q.day
+            );
         }
         out
     }
 }
 
-/// A few lines for each project, the promising ones first.
-pub fn list(items: &[Item], total: u64) -> String {
+/// A few lines for each project, numbered.
+pub fn list(items: &[Item]) -> String {
     let mut out = String::new();
     let mut last = None;
-    for item in items {
+    for (i, item) in items.iter().enumerate() {
         let verdict = item.decision.verdict;
         if last != Some(verdict) {
             let gap = if last.is_some() { "\n" } else { "" };
             let _ = writeln!(out, "{gap}{}", label(verdict));
             last = Some(verdict);
         }
-        let bold = Style::new().bold();
-        let project = &item.evidence.project;
-        let _ = writeln!(
-            out,
-            "  {bold}{}{bold:#}  {}, last commit {}, {}",
-            item.name(),
-            count(project.stars, "star"),
-            item.last_commit(),
-            clean(item.licence())
-        );
-        let dim = Style::new().dimmed();
-        let _ = writeln!(out, "      {dim}{}{dim:#}", item.url());
-        let detail = match verdict {
-            Verdict::WorthALook => &project.description,
-            _ => &item.decision.reason,
-        };
-        if !detail.is_empty() {
-            wrap(&mut out, 6, &shorten(detail, 150));
-        }
-        if verdict == Verdict::WorthALook && !item.decision.leads.is_empty() {
-            let leads = item.decision.leads.iter().take(3);
-            let names: Vec<String> = leads.map(|r| r.name.to_string()).collect();
-            wrap(&mut out, 6, &format!("Also active: {}", names.join(", ")));
-        }
-        if verdict == Verdict::MovedOn
-            && let Some(successor) = item.decision.successors.first()
-        {
-            let _ = writeln!(out, "      Now at {}", url(&successor.name));
-        }
+        item.brief(&mut out, i + 1);
     }
-    let _ = match items.len() as u64 {
-        0 => writeln!(
-            out,
-            "Nothing matches. Try fewer stars or fewer quiet years."
-        ),
-        shown if shown < total => writeln!(
-            out,
-            "\nThese are the {shown} with the most stars, of {total}. --limit shows more."
-        ),
-        _ => Ok(()),
-    };
+    if items.is_empty() {
+        out.push_str("Nothing matches. Try fewer stars or fewer quiet years.\n");
+    }
     out
+}
+
+/// A report on all of them.
+pub fn markdown(items: &[Item]) -> String {
+    let list: Vec<String> = items.iter().map(Item::markdown).collect();
+    list.join("\n")
 }
 
 fn label(verdict: Verdict) -> String {
@@ -280,6 +400,12 @@ fn tie_id(tie: Tie) -> &'static str {
         Tie::Fork { .. } => "fork",
         Tie::NamesIt => "names_this_project",
     }
+}
+
+/// Worth a line in a list; `check` shows them all.
+fn is_notable(r: &Relative) -> bool {
+    let has_work = matches!(r.tie, Tie::Fork { ahead: Some(ahead) } if ahead >= 10);
+    r.stars >= 5 || has_work
 }
 
 fn describe(r: &Relative) -> String {
@@ -410,8 +536,12 @@ mod tests {
         };
         let decision = decide(&evidence, "2025-12-08");
         assert_eq!(decision.verdict, Verdict::MovedOn);
-        let item = Item { evidence, decision };
-        let list = list(std::slice::from_ref(&item), 1);
+        let item = Item {
+            evidence,
+            decision,
+            topic: Some("crm"),
+        };
+        let list = list(std::slice::from_ref(&item));
         assert!(list.contains("https://github.com/old/tool"), "{list}");
         assert!(
             list.contains("Now at https://github.com/new/tool"),

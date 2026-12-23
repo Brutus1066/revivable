@@ -20,6 +20,31 @@ pub fn years_before(day: &str, years: u32) -> String {
     format!("{:04}{rest}", (year - i64::from(years)).max(0))
 }
 
+/// "5 years 2 months" between two days; the short form is "5y".
+pub fn span(from: &str, to: &str, is_short: bool) -> String {
+    let part = |day: &str, range: std::ops::Range<usize>| -> i64 {
+        day.get(range).and_then(|n| n.parse().ok()).unwrap_or(0)
+    };
+    let months = |day: &str| part(day, 0..4) * 12 + part(day, 5..7);
+    let is_partial = part(to, 8..10) < part(from, 8..10);
+    let all = (months(to) - months(from) - i64::from(is_partial)).max(0);
+    let (years, months) = (all / 12, all % 12);
+    if is_short {
+        return match (years, months) {
+            (0, 0) => "<1mo".into(),
+            (0, m) => format!("{m}mo"),
+            (y, _) => format!("{y}y"),
+        };
+    }
+    let count = |n: i64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    match (years, months) {
+        (0, 0) => "less than a month".into(),
+        (0, m) => count(m, "month"),
+        (y, 0) => count(y, "year"),
+        (y, m) => format!("{} {}", count(y, "year"), count(m, "month")),
+    }
+}
+
 /// The day in a GitHub timestamp such as `2024-01-25T10:11:12Z`.
 pub fn day_of(timestamp: &str) -> Option<String> {
     let day = timestamp.get(..10)?;
@@ -47,6 +72,21 @@ fn from_days(days: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spans() {
+        for (from, to, long, short) in [
+            ("2020-10-20", "2026-12-23", "6 years 2 months", "6y"),
+            ("2020-12-24", "2026-12-23", "5 years 11 months", "5y"),
+            ("2025-12-23", "2026-12-23", "1 year", "1y"),
+            ("2026-10-24", "2026-12-23", "1 month", "1mo"),
+            ("2026-12-20", "2026-12-23", "less than a month", "<1mo"),
+            ("2027-01-01", "2026-12-23", "less than a month", "<1mo"),
+        ] {
+            assert_eq!(span(from, to, false), long);
+            assert_eq!(span(from, to, true), short);
+        }
+    }
 
     #[test]
     fn days() {

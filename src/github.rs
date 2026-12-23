@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 const MAX_BODY: u64 = 64 * 1024 * 1024;
@@ -24,6 +25,9 @@ pub trait Graph: Sync {
 pub struct Api {
     agent: ureq::Agent,
     token: String,
+    /// How many more requests may run at the same time.
+    free: Mutex<usize>,
+    freed: Condvar,
 }
 
 impl Api {
@@ -39,6 +43,8 @@ impl Api {
         Self {
             agent: config.into(),
             token,
+            free: Mutex::new(AT_ONCE),
+            freed: Condvar::new(),
         }
     }
 }
@@ -46,12 +52,17 @@ impl Api {
 /// GitHub's GraphQL API often fails once under load and then answers. Only
 /// reads are sent, so asking again is safe.
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(6)];
+/// More than this at the same time, and GitHub starts to refuse them.
+const AT_ONCE: usize = 6;
+/// The longest pause GitHub may ask for before it counts as an error.
+const LONGEST_PAUSE: u64 = 90;
 
 impl Graph for Api {
     fn ask(&self, query: &str) -> Result<Answer, String> {
         let mut waits = WAITS.iter();
+        let mut pauses = 3;
         loop {
-            let (status, body) = match self.send(query) {
+            let (status, pause, body) = match self.send_in_turn(query) {
                 Ok(reply) => reply,
                 Err(e) => match waits.next() {
                     Some(wait) => {
@@ -61,6 +72,11 @@ impl Graph for Api {
                     None => return Err(e),
                 },
             };
+            if let Some(pause) = pause.filter(|_| pauses > 0) {
+                pauses -= 1;
+                std::thread::sleep(pause);
+                continue;
+            }
             let answer = read(status, &body);
             if is_busy(status, &answer)
                 && let Some(wait) = waits.next()
@@ -74,7 +90,22 @@ impl Graph for Api {
 }
 
 impl Api {
-    fn send(&self, query: &str) -> Result<(u16, Vec<u8>), String> {
+    fn send_in_turn(&self, query: &str) -> Result<Reply, String> {
+        let is_full = |free: &mut usize| *free == 0;
+        let free = self.free.lock().map_err(|e| e.to_string())?;
+        let mut free = self
+            .freed
+            .wait_while(free, is_full)
+            .map_err(|e| e.to_string())?;
+        *free -= 1;
+        drop(free);
+        let reply = self.send(query);
+        *self.free.lock().map_err(|e| e.to_string())? += 1;
+        self.freed.notify_one();
+        reply
+    }
+
+    fn send(&self, query: &str) -> Result<Reply, String> {
         let response = self
             .agent
             .post("https://api.github.com/graphql")
@@ -82,6 +113,12 @@ impl Api {
             .send_json(json!({ "query": query }))
             .map_err(|e| format!("could not reach GitHub: {e}"))?;
         let status = response.status().as_u16();
+        let header = |name: &str| response.headers().get(name)?.to_str().ok();
+        let pause = pause(
+            status,
+            header("retry-after"),
+            header("x-ratelimit-remaining"),
+        );
         let mut body = Vec::new();
         response
             .into_body()
@@ -89,8 +126,22 @@ impl Api {
             .take(MAX_BODY)
             .read_to_end(&mut body)
             .map_err(|e| format!("GitHub's answer was cut off: {e}"))?;
-        Ok((status, body))
+        Ok((status, pause, body))
     }
+}
+
+/// The status, how long GitHub wants us to wait first, and the body.
+type Reply = (u16, Option<Duration>, Vec<u8>);
+
+/// How long to wait when too many requests came at once. Nothing helps when
+/// the hour's requests are used up.
+fn pause(status: u16, retry_after: Option<&str>, remaining: Option<&str>) -> Option<Duration> {
+    if !matches!(status, 403 | 429) || remaining == Some("0") {
+        return None;
+    }
+    // Without a number, GitHub asks for a minute.
+    let seconds = retry_after.map_or(Some(60), |text| text.trim().parse().ok())?;
+    (seconds <= LONGEST_PAUSE).then(|| Duration::from_secs(seconds))
 }
 
 /// A failure that asking again may cure: a gateway error, or GitHub giving up
@@ -175,6 +226,16 @@ fn find_gh(path: Option<&OsStr>, here: Option<&Path>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_as_long_as_asked() {
+        let seconds = |status, after, left| pause(status, after, left).map(|p| p.as_secs());
+        assert_eq!(seconds(403, Some("30"), Some("4000")), Some(30));
+        assert_eq!(seconds(429, None, None), Some(60));
+        assert_eq!(seconds(403, Some("3600"), None), None);
+        assert_eq!(seconds(403, Some("30"), Some("0")), None);
+        assert_eq!(seconds(200, None, Some("4000")), None);
+    }
 
     #[test]
     fn a_missing_repository_is_not_a_problem() {

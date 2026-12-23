@@ -68,5 +68,5 @@ $ProgressPreference = 'SilentlyContinue'
     if (($env:Path -split ';') -notcontains $dir) { $env:Path += ";$dir" }
 
     Write-Host "Installed $(& (Join-Path $dir 'revivable.exe') --version) in $dir"
-    Write-Host 'Try: revivable check owner/name   (other terminals pick up PATH when reopened)'
+    Write-Host 'Try: revivable   (other terminals pick up PATH when reopened)'
 }

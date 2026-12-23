@@ -2,6 +2,7 @@
 
 use crate::name::Name;
 use crate::notice::Notice;
+use crate::registry::{Package, Usage};
 
 /// A successor needs this many stars, so that a private copy with some new
 /// commits does not count as one.
@@ -53,6 +54,22 @@ pub struct Setup {
     pub container: bool,
 }
 
+/// The owner's own request for someone to help or take over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub quote: String,
+    /// The day and number of the issue; a README has neither.
+    pub issue: Option<(String, u64)>,
+}
+
+/// An open issue that people voted for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wish {
+    pub number: u64,
+    pub title: String,
+    pub votes: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
     pub name: Option<Name>,
@@ -70,6 +87,13 @@ pub struct Project {
     pub demand: Demand,
     pub setup: Setup,
     pub parent: Option<Name>,
+    /// The day it began.
+    pub created: Option<String>,
+    /// People GitHub knows to have contributed.
+    pub people: u64,
+    pub ask: Option<Ask>,
+    /// Packages its own files say it publishes, not yet looked up.
+    pub packages: Vec<Package>,
     /// The newest on the default branch, newest first.
     pub commits: Vec<Commit>,
     pub has_more_commits: bool,
@@ -157,6 +181,11 @@ pub struct Evidence {
     pub relatives: Vec<Relative>,
     /// Issues about the project's future, opened since it went quiet.
     pub questions: Vec<Question>,
+    /// Open issues with the most votes.
+    pub wishes: Vec<Wish>,
+    /// Where its owner last pushed something else, and when.
+    pub owner_seen: Option<(Name, String)>,
+    pub usage: Option<Usage>,
     /// Something could not be read.
     pub problem: Option<String>,
 }
@@ -164,6 +193,8 @@ pub struct Evidence {
 /// In the order a search shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verdict {
+    /// The owner is looking for someone to help or take over.
+    OwnerAsks,
     WorthALook,
     NoClearLicence,
     MovedOn,
@@ -203,6 +234,10 @@ pub fn decide(evidence: &Evidence, since: &str) -> Decision {
     }
 }
 
+fn has_licence(project: &Project) -> bool {
+    !matches!(project.licence.as_deref(), None | Some("NOASSERTION"))
+}
+
 fn judge(
     evidence: &Evidence,
     since: &str,
@@ -213,6 +248,18 @@ fn judge(
     if let Some(next) = successors.iter().find(|r| r.tie == Tie::ReadmePoints) {
         let reason = format!("Its README sends people to {}, which is active.", next.name);
         return (Verdict::MovedOn, reason);
+    }
+    if project.ask.is_some()
+        && !project.is_archived
+        && (project.is_lively(since) || successors.is_empty())
+    {
+        let mut reason = String::from(
+            "Its owner asks for a maintainer. Read the request: it may be for a part of the work.",
+        );
+        if !has_licence(project) {
+            reason += " GitHub finds no clear licence, so ask about that too.";
+        }
+        return (Verdict::OwnerAsks, reason);
     }
     if project.is_lively(since) {
         let reason = "People have worked on it in the last year.";

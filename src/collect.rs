@@ -4,9 +4,13 @@
 use crate::date::day_of;
 use crate::github::Graph;
 use crate::kinds::{Kind, is_reading, mix};
+use crate::manifest;
 use crate::name::{Name, links};
 use crate::notice;
-use crate::verdict::{Commit, Demand, Evidence, Project, Question, Relative, Setup, Tally, Tie};
+use crate::registry::{Package, Registry};
+use crate::verdict::{
+    Ask, Commit, Demand, Evidence, Project, Question, Relative, Setup, Tally, Tie, Wish,
+};
 use serde_json::Value;
 use std::fmt::Write;
 use std::sync::Mutex;
@@ -14,11 +18,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const COMMITS: usize = 50;
 // GitHub gives up on a query after about ten seconds.
-const PROJECTS_PER_QUERY: usize = 3;
+pub const PROJECTS_PER_QUERY: usize = 3;
 const TOPICS_PER_QUERY: usize = 6;
 /// How many of the newest issues, pull requests and forks to read.
 const NEWEST: usize = 50;
-const WORKERS: usize = 6;
+const WORKERS: usize = 8;
 const RELATIVES_PER_QUERY: usize = 15;
 const MAX_RELATIVES: usize = 50;
 
@@ -62,10 +66,16 @@ pub struct Filter {
     /// Pushed since `day` rather than before it.
     pub is_active: bool,
     pub day: String,
+    /// GitHub's own search language, used instead of all the rest.
+    pub raw: Option<String>,
 }
 
 impl Filter {
     pub fn query(&self) -> String {
+        if let Some(raw) = &self.raw {
+            // Never private ones: reports get pasted in public.
+            return format!("{raw} is:public");
+        }
         let mut query = String::new();
         if let Some(words) = &self.words {
             // Without `:` and quotes, words cannot become qualifiers.
@@ -228,8 +238,10 @@ fn search_topics(
     Ok(topics.iter().enumerate().map(read).collect())
 }
 
+pub use wanted::{Asking, confirm, search_asking};
+
 /// Runs the work on a few threads and keeps the order.
-fn at_once<T: Sync, R: Send>(work: &[T], run: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn at_once<T: Sync, R: Send>(work: &[T], run: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
@@ -275,7 +287,8 @@ fn find_relatives(graph: &dyn Graph, item: &mut Evidence, since: &str) {
     let pointed = project.notice.iter().flat_map(|n| n.moved_to.clone());
     let mut candidates: Vec<Name> = pointed.chain(project.parent.clone()).collect();
     let mut known_forks = Vec::new();
-    if !project.is_lively(since) && !project.commits.is_empty() {
+    let is_quiet = !project.is_lively(since);
+    if (is_quiet || project.ask.is_some()) && !project.commits.is_empty() {
         let found = find_candidates(graph, item, since);
         candidates.extend(found.all);
         known_forks = found.forks;
@@ -301,7 +314,8 @@ fn projects(
 ) -> Result<Vec<Option<Evidence>>, String> {
     let newest = format!("first: {NEWEST}, orderBy: {{ field: CREATED_AT, direction: DESC }}");
     let fields = format!(
-        "nameWithOwner description stargazerCount isArchived diskUsage
+        "nameWithOwner description stargazerCount isArchived diskUsage createdAt
+         mentionableUsers {{ totalCount }}
          parent {{ nameWithOwner }} primaryLanguage {{ name }} licenseInfo {{ spdxId }}
          homepageUrl repositoryTopics(first: 20) {{ nodes {{ topic {{ name }} }} }}
          issues(states: OPEN) {{ totalCount }}
@@ -313,8 +327,9 @@ fn projects(
          releases(first: 1, orderBy: {{ field: CREATED_AT, direction: DESC }}) {{
            nodes {{ tagName publishedAt }}
          }}
-         {} {README}",
-        history(COMMITS)
+         {} {README} {}",
+        history(COMMITS),
+        package_files()
     );
     let parts: String = batch
         .iter()
@@ -338,6 +353,29 @@ fn projects(
     Ok(batch.iter().enumerate().map(read).collect())
 }
 
+fn package_files() -> String {
+    let read = |(i, file): (usize, &&str)| {
+        format!("k{i}: object(expression: \"HEAD:{file}\") {{ ... on Blob {{ text }} }} ")
+    };
+    manifest::OWN.iter().enumerate().map(read).collect()
+}
+
+fn packages(value: &Value) -> Vec<Package> {
+    let files = manifest::OWN.iter().enumerate();
+    let mut found: Vec<Package> = files
+        .filter_map(|(i, file)| {
+            manifest::own_packages(file, value[format!("k{i}")]["text"].as_str()?)
+        })
+        .collect();
+    let gem = list(&value["files"]["entries"])
+        .iter()
+        .filter_map(|entry| entry["name"].as_str()?.strip_suffix(".gemspec"))
+        .find_map(|name| Package::new(Registry::RubyGems, name));
+    found.extend(gem);
+    found.dedup();
+    found
+}
+
 fn project(value: &Value, since: &str) -> Project {
     let text = |value: &Value| value.as_str().map(str::to_string);
     let name = name(&value["nameWithOwner"]);
@@ -347,12 +385,20 @@ fn project(value: &Value, since: &str) -> Project {
         .and_then(web_address)
         .filter(|page| name.is_none() || links(page).first() != name.as_ref());
     let history = &value["defaultBranchRef"]["target"]["history"];
+    let description = text(&value["description"]).unwrap_or_default();
+    let ask = notice::find_ask(&description).or_else(|| notice::find_ask(readme(value)));
     Project {
+        ask: ask.map(|quote| Ask { quote, issue: None }),
+        created: value["createdAt"].as_str().and_then(day_of),
+        people: value["mentionableUsers"]["totalCount"]
+            .as_u64()
+            .unwrap_or(0),
+        packages: packages(value),
         notice: name
             .as_ref()
             .and_then(|name| notice::find(readme(value), name)),
         name,
-        description: text(&value["description"]).unwrap_or_default(),
+        description,
         stars: value["stargazerCount"].as_u64().unwrap_or(0),
         open_issues: value["issues"]["totalCount"].as_u64().unwrap_or(0),
         size_kb: value["diskUsage"].as_u64().unwrap_or(0),
@@ -529,18 +575,28 @@ fn find_candidates(graph: &dyn Graph, item: &mut Evidence, since: &str) -> Candi
     );
     let issues = format!(
         "repo:{name} is:issue in:title created:>{last} \
-         maintained OR unmaintained OR abandoned OR successor OR revival"
+         maintained OR unmaintained OR abandoned OR successor OR revival OR maintainer"
     );
+    let wishes = format!("repo:{name} is:issue is:open sort:reactions-+1-desc");
     let query = format!(
         "{{ {forks}
          same: search(type: REPOSITORY, first: 10, query: {}) {{
            nodes {{ ... on Repository {{ nameWithOwner }} }}
          }}
          issues: search(type: ISSUE, first: 8, query: {}) {{
-           nodes {{ ... on Issue {{ number title createdAt body }} }}
+           nodes {{ ... on Issue {{ number title createdAt body state authorAssociation }} }}
+         }}
+         wishes: search(type: ISSUE, first: 5, query: {}) {{
+           nodes {{ ... on Issue {{ number title reactions(content: THUMBS_UP) {{ totalCount }} }} }}
+         }}
+         owner: repositoryOwner(login: {}) {{
+           repositories(first: 3, privacy: PUBLIC, isFork: false, ownerAffiliations: OWNER,
+             orderBy: {{ field: PUSHED_AT, direction: DESC }}) {{ nodes {{ nameWithOwner pushedAt }} }}
          }} }}",
         quoted(&same_name),
-        quoted(&issues)
+        quoted(&issues),
+        quoted(&wishes),
+        quoted(&name.owner)
     );
     let answer = match graph.ask(&query) {
         Ok(answer) => answer,
@@ -562,17 +618,53 @@ fn find_candidates(graph: &dyn Graph, item: &mut Evidence, since: &str) -> Candi
             continue;
         };
         let title = issue["title"].as_str().unwrap_or("").to_string();
+        if is_open_ask(issue, &title) {
+            // An issue has a day and a place to answer; a README has neither.
+            let newer = |ask: &Ask| ask.issue.as_ref().is_none_or(|(old, _)| *old < day);
+            if item.project.ask.as_ref().is_none_or(newer) {
+                item.project.ask = Some(Ask {
+                    quote: title.clone(),
+                    issue: Some((day.clone(), number)),
+                });
+            }
+        }
         item.questions.push(Question { number, title, day });
         // A pasted log can hold many links.
         let links = links(issue["body"].as_str().unwrap_or(""));
         candidates.extend(links.into_iter().take(3));
     }
+    let voted = |wish: &Value| {
+        Some(Wish {
+            number: wish["number"].as_u64()?,
+            title: wish["title"].as_str()?.into(),
+            votes: wish["reactions"]["totalCount"]
+                .as_u64()
+                .filter(|votes| *votes >= 2)?,
+        })
+    };
+    let wishes = list(&answer.data["wishes"]["nodes"]);
+    item.wishes = wishes.iter().filter_map(voted).collect();
+    let elsewhere = list(&answer.data["owner"]["repositories"]["nodes"]).iter();
+    item.owner_seen = elsewhere
+        .filter_map(|repo| {
+            let other = self::name(&repo["nameWithOwner"])?;
+            Some((other, day_of(repo["pushedAt"].as_str()?)?))
+        })
+        .find(|(other, _)| Some(other) != item.project.name.as_ref());
     candidates.extend(names(&answer.data["same"]["nodes"]));
     candidates.extend(recent);
     Candidates {
         all: candidates,
         forks,
     }
+}
+
+/// An open issue in which someone who runs the project asks for a maintainer.
+fn is_open_ask(issue: &Value, title: &str) -> bool {
+    let association = issue["authorAssociation"].as_str().unwrap_or("");
+    matches!(association, "OWNER" | "MEMBER" | "COLLABORATOR")
+        && issue["state"] == "OPEN"
+        && notice::asks(title)
 }
 
 /// Adds the candidates that have a tie to the project. Returns the forks among
@@ -725,6 +817,241 @@ fn count_ahead(graph: &dyn Graph, item: &mut Evidence, forks: &[(Name, String)])
     }
     item.relatives
         .retain(|r| r.tie != Tie::Fork { ahead: Some(0) });
+}
+
+mod wanted {
+    use super::*;
+    use std::cmp::Reverse;
+
+    const READMES_PER_QUERY: usize = 12;
+
+    /// How owners put it. GitHub's search ignores endings, so these also find
+    /// "maintainers".
+    const PHRASES: [&str; 11] = [
+        "looking for maintainer",
+        "looking for a maintainer",
+        "looking for new maintainer",
+        "looking for a new maintainer",
+        "looking for co-maintainer",
+        "maintainer wanted",
+        "maintainer needed",
+        "seeking maintainer",
+        "seeking a maintainer",
+        "needs a maintainer",
+        "up for adoption",
+    ];
+
+    /// A project that seems to ask for a maintainer.
+    #[derive(Clone, Debug)]
+    pub struct Asking {
+        pub name: Name,
+        pub stars: u64,
+        /// The owner's open issue; without one it is in the README or the
+        /// description, and has to be read to be sure.
+        pub ask: Option<Ask>,
+    }
+
+    /// Reads the README and description, and says for each whether it asks. The
+    /// search also finds texts where the words mean something else.
+    pub fn confirm(graph: &dyn Graph, names: &[Name]) -> Result<Vec<bool>, String> {
+        let batches: Vec<&[Name]> = names.chunks(READMES_PER_QUERY).collect();
+        let answers = at_once(&batches, |batch| {
+            let parts = batch.iter().enumerate().map(|(i, name)| {
+                format!(
+                    "t{i}: repository(owner: {}, name: {}) {{ description {README} }} ",
+                    quoted(&name.owner),
+                    quoted(&name.repo)
+                )
+            });
+            let answer = graph.ask(&format!("{{ {} }}", parts.collect::<String>()))?;
+            if let Some(problem) = answer.problem {
+                return Err(format!("the READMEs could not be read: {problem}"));
+            }
+            let asks = (0..batch.len()).map(|i| {
+                let project = &answer.data[format!("t{i}")];
+                let description = project["description"].as_str().unwrap_or("");
+                notice::find_ask(description).is_some()
+                    || notice::find_ask(readme(project)).is_some()
+            });
+            Ok(asks.collect::<Vec<bool>>())
+        });
+        let answers: Result<Vec<Vec<bool>>, String> = answers.into_iter().collect();
+        Ok(answers?.concat())
+    }
+
+    /// Projects whose owner asks for a maintainer: in an open issue since
+    /// `day`, or in the README or description. Most stars first; with `newest`,
+    /// the newest issue first, and those without one last.
+    pub fn search_asking(
+        graph: &dyn Graph,
+        filter: &Filter,
+        newest: bool,
+    ) -> Result<Vec<Asking>, String> {
+        let language = filter
+            .language
+            .as_ref()
+            .map(|name| format!(" language:\"{}\"", name.replace(['"', '\\'], "")));
+        let language = language.unwrap_or_default();
+        // Apart, because GitHub answers two small questions sooner than a big one.
+        let work: Vec<(&str, bool)> = PHRASES
+            .iter()
+            .flat_map(|phrase| [(*phrase, true), (*phrase, false)])
+            .collect();
+        let answers = at_once(&work, |(phrase, in_issues)| {
+            graph.ask(&if *in_issues {
+                let query = format!(
+                    "\"{phrase}\" in:title is:issue is:open is:public archived:false \
+                     created:>={}{language}",
+                    filter.day
+                );
+                format!(
+                    "{{ issues: search(type: ISSUE, first: 100, query: {}) {{
+                       nodes {{ ... on Issue {{ number title createdAt state authorAssociation
+                         repository {{ nameWithOwner stargazerCount isPrivate }} }} }}
+                     }} }}",
+                    quoted(&query)
+                )
+            } else {
+                let query = format!(
+                    "\"{phrase}\" in:description,readme stars:>={} is:public archived:false \
+                     sort:stars{language}",
+                    filter.min_stars
+                );
+                format!(
+                    "{{ projects: search(type: REPOSITORY, first: 60, query: {}) {{
+                       nodes {{ ... on Repository {{ nameWithOwner stargazerCount description
+                         primaryLanguage {{ name }}
+                         repositoryTopics(first: 20) {{ nodes {{ topic {{ name }} }} }} }} }}
+                     }} }}",
+                    quoted(&query)
+                )
+            })
+        });
+        let mut found: Vec<Asking> = Vec::new();
+        let mut in_text: Vec<Asking> = Vec::new();
+        for answer in answers {
+            let answer = answer?;
+            if let Some(problem) = answer.problem {
+                return Err(format!("the search failed: {problem}"));
+            }
+            for issue in list(&answer.data["issues"]["nodes"]) {
+                let title = issue["title"].as_str().unwrap_or("");
+                let project = &issue["repository"];
+                let stars = project["stargazerCount"].as_u64().unwrap_or(0);
+                let (Some(name), Some(day), Some(number)) = (
+                    name(&project["nameWithOwner"]),
+                    issue["createdAt"].as_str().and_then(day_of),
+                    issue["number"].as_u64(),
+                ) else {
+                    continue;
+                };
+                if stars < filter.min_stars
+                    || project["isPrivate"] == true
+                    || !is_open_ask(issue, title)
+                {
+                    continue;
+                }
+                let ask = Ask {
+                    quote: title.into(),
+                    issue: Some((day, number)),
+                };
+                match found.iter_mut().find(|asking| asking.name == name) {
+                    None => found.push(Asking {
+                        name,
+                        stars,
+                        ask: Some(ask),
+                    }),
+                    Some(known) if known.ask.as_ref().is_some_and(|old| old.issue < ask.issue) => {
+                        known.ask = Some(ask);
+                    }
+                    Some(_) => {}
+                }
+            }
+            for project in list(&answer.data["projects"]["nodes"]) {
+                let Some(name) = name(&project["nameWithOwner"]) else {
+                    continue;
+                };
+                let description = project["description"].as_str().unwrap_or("");
+                if project["primaryLanguage"]["name"].is_null()
+                    || is_reading(&name.repo, description, &topics_of(project))
+                {
+                    continue;
+                }
+                let stars = project["stargazerCount"].as_u64().unwrap_or(0);
+                in_text.push(Asking {
+                    name,
+                    stars,
+                    ask: None,
+                });
+            }
+        }
+        for asking in in_text {
+            if !found.iter().any(|known| known.name == asking.name) {
+                found.push(asking);
+            }
+        }
+        found.sort_by_cached_key(|asking| {
+            let issue = asking.ask.as_ref().and_then(|ask| ask.issue.clone());
+            let day = issue.map(|(day, _)| day).filter(|_| newest);
+            (newest && asking.ask.is_none(), Reverse((day, asking.stars)))
+        });
+        Ok(found)
+    }
+}
+
+/// The public projects someone has starred, newest star first, as (name, day
+/// of the last push, archived, stars). Without a login, those of the token's owner.
+pub fn starred(graph: &dyn Graph, login: Option<&str>) -> Result<Vec<Starred>, String> {
+    let who = login.map_or("viewer".into(), |login| {
+        format!("user(login: {})", quoted(login))
+    });
+    let mut all = Vec::new();
+    let mut after = Value::Null;
+    loop {
+        let query = format!(
+            "{{ who: {who} {{ starredRepositories(first: 100, after: {after},
+                 orderBy: {{ field: STARRED_AT, direction: DESC }}) {{
+                 pageInfo {{ hasNextPage endCursor }}
+                 nodes {{ nameWithOwner pushedAt isArchived isPrivate stargazerCount }}
+               }} }} }}"
+        );
+        let answer = graph.ask(&query)?;
+        if let Some(problem) = answer.problem {
+            return Err(format!("the stars could not be read: {problem}"));
+        }
+        let page = &answer.data["who"]["starredRepositories"];
+        if page.is_null() {
+            return Err("GitHub has no such user".into());
+        }
+        for node in list(&page["nodes"]) {
+            if let Some(name) = name(&node["nameWithOwner"])
+                && node["isPrivate"] != true
+            {
+                all.push(Starred {
+                    name,
+                    pushed: node["pushedAt"]
+                        .as_str()
+                        .and_then(day_of)
+                        .unwrap_or_default(),
+                    is_archived: node["isArchived"] == true,
+                    stars: node["stargazerCount"].as_u64().unwrap_or(0),
+                });
+            }
+        }
+        if page["pageInfo"]["hasNextPage"] != true || all.len() >= MAX_STARRED {
+            return Ok(all);
+        }
+        after = page["pageInfo"]["endCursor"].clone();
+    }
+}
+
+const MAX_STARRED: usize = 5000;
+
+pub struct Starred {
+    pub name: Name,
+    pub pushed: String,
+    pub is_archived: bool,
+    pub stars: u64,
 }
 
 #[cfg(test)]

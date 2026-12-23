@@ -145,6 +145,130 @@ pub fn find(readme: &str, own: &Name) -> Option<Notice> {
     best
 }
 
+const ASKS: &[&str] = &[
+    "looking for",
+    "seeking",
+    "searching for",
+    "in search of",
+    "in need of",
+    "project needs",
+    "repo needs",
+    "repository needs",
+    "library needs",
+    "package needs",
+    "needs a new",
+    "need a new",
+    "needs new",
+    "need new",
+];
+const ASKS_AFTER: &[&str] = &["wanted", "needed"];
+const AFTER_MAINTAINER: &[&str] = &[
+    "to", "for", "who", "that", "with", "or", "and", "of", "on", "in", "as", "so", "because",
+    "since",
+];
+const REFUSALS: &[&str] = &[
+    "not looking",
+    "not currently looking",
+    "not actively looking",
+    "no longer looking",
+    "not seeking",
+    "no longer seeking",
+    "maintainer found",
+    "maintainers found",
+];
+
+/// Does this sentence ask for a maintainer?
+pub fn asks(sentence: &str) -> bool {
+    let plain = simplify(sentence);
+    if REFUSALS.iter().any(|no| plain.contains(no)) {
+        return false;
+    }
+    if plain.contains("up for adoption") {
+        return true;
+    }
+    let is_maintainer = |word: &str| {
+        matches!(
+            word,
+            "maintainer" | "maintainers" | "co-maintainer" | "co-maintainers" | "comaintainers"
+        )
+    };
+    // "needs a maintainer call" and "looking for maintainer feedback" ask for
+    // something else.
+    let ends_there = |rest: &str| {
+        let rest = rest.trim_start();
+        let next = rest.split_whitespace().next().unwrap_or("");
+        !rest.starts_with(char::is_alphanumeric) || AFTER_MAINTAINER.contains(&next)
+    };
+    // "looking for a new, active maintainer": a few words may stand between.
+    let before = ASKS.iter().any(|ask| {
+        plain.match_indices(ask).any(|(at, _)| {
+            let mut rest = &plain[at + ask.len()..];
+            for _ in 0..6 {
+                rest = rest.trim_start_matches(|c: char| !c.is_alphanumeric());
+                let is_word = |c: char| c.is_alphanumeric() || c == '-';
+                let end = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+                if is_maintainer(&rest[..end]) {
+                    return ends_there(&rest[end..]);
+                }
+                if matches!(&rest[..end], "the" | "from" | "by" | "to" | "who" | "with") {
+                    return false;
+                }
+                rest = &rest[end..];
+            }
+            false
+        })
+    });
+    let words: Vec<&str> = plain
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let after = words.iter().enumerate().any(|(i, word)| {
+        let next = words.get(i + 1).copied().unwrap_or("");
+        let next = if matches!(next, "is" | "are") {
+            words.get(i + 2).copied().unwrap_or("")
+        } else {
+            next
+        };
+        is_maintainer(word) && ASKS_AFTER.contains(&next)
+    });
+    before || after
+}
+
+/// The sentence near the top of a text in which it asks for a maintainer.
+pub fn find_ask(text: &str) -> Option<String> {
+    for block in blocks(text).iter().take(BLOCKS) {
+        let plain = simplify(block);
+        if !asks(block) || ABOUT_OTHERS.iter().any(|word| plain.contains(word)) {
+            continue;
+        }
+        // A heading that asks says it best.
+        let first = block.lines().next().unwrap_or("");
+        if first.starts_with('#') && asks(first) {
+            return Some(shorten(tidy(first).trim_end_matches(':'), 160));
+        }
+        let text = tidy(block);
+        let sentence = sentences(&text).into_iter().find(|sentence| asks(sentence));
+        return Some(shorten(sentence.unwrap_or(&text), 160));
+    }
+    None
+}
+
+/// Ends only before a space, not inside an address.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    for (at, end) in text.match_indices(['.', '!', '?']) {
+        let next = at + end.len();
+        if text[next..].starts_with(' ') {
+            found.push(text[start..next].trim());
+            start = next;
+        }
+    }
+    found.push(text[start..].trim());
+    found
+}
+
 /// Paragraphs, each with the heading above it. Code is left out.
 fn blocks(readme: &str) -> Vec<String> {
     let mut blocks = Vec::new();
@@ -171,7 +295,14 @@ fn blocks(readme: &str) -> Vec<String> {
         }
         if !line.is_empty() {
             if !current.is_empty() {
-                current.push('\n');
+                let is_after_heading = current.starts_with('#') && !current.contains('\n');
+                let ends_open = current.ends_with(|c: char| c.is_alphanumeric());
+                // So that a quote does not run a heading into its text.
+                current.push_str(if is_after_heading && ends_open {
+                    ":\n"
+                } else {
+                    "\n"
+                });
             }
             current.push_str(line);
         }
@@ -195,14 +326,89 @@ fn simplify(text: &str) -> String {
 }
 
 fn quote(block: &str) -> String {
+    shorten(&tidy(block), 160)
+}
+
+/// One line, without marks, links or pictures.
+fn tidy(block: &str) -> String {
     let text: String = block
         .lines()
         .map(|line| line.trim_start_matches(['#', '>', ' ', '*', '-']))
         .collect::<Vec<_>>()
         .join(" ");
-    let text = text.replace(['*', '`'], "");
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    shorten(&words, 160)
+    let text = without_links(&without_tags(&text.replace(['*', '`'], "")));
+    let words = text.split_whitespace().filter(|word| !is_mark(word));
+    let words = words.map(|word| word.trim_matches('_'));
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    words.join(" ")
+}
+
+/// `:warning:`, `[!NOTE]`, or a line drawn with letters.
+fn is_mark(word: &str) -> bool {
+    let is_rule = word.len() >= 3 && word.chars().all(|c| "=-|".contains(c));
+    if is_rule || word == "|" {
+        return true;
+    }
+    let inside = |start: &str, end: &str| word.strip_prefix(start)?.strip_suffix(end);
+    let name = inside(":", ":").or_else(|| inside("[!", "]"));
+    let is_ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    name.is_some_and(|name| !name.is_empty() && name.chars().all(is_ok))
+}
+
+/// HTML tags become a space; `a < b` stays.
+fn without_tags(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        let (before, tag) = rest.split_at(at);
+        out.push_str(before);
+        let is_tag = tag[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/');
+        match tag.find('>').filter(|_| is_tag) {
+            Some(end) => {
+                out.push(' ');
+                rest = &tag[end + 1..];
+            }
+            None => {
+                out.push('<');
+                rest = &tag[1..];
+            }
+        }
+    }
+    out + rest
+}
+
+/// `[text](address)` becomes `text`, and `![picture](address)` nothing.
+fn without_links(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('[') {
+        let (before, link) = rest.split_at(at);
+        let end = link.find("](").and_then(|middle| {
+            let close = link[middle..].find(')')?;
+            Some((middle, middle + close + 1))
+        });
+        let Some((middle, end)) = end else {
+            break;
+        };
+        // A bracket further on belongs to another link.
+        if let Some(inner) = link[1..middle].rfind('[') {
+            out.push_str(before);
+            out.push_str(&link[..=inner]);
+            rest = &link[inner + 1..];
+            continue;
+        }
+        let is_picture = before.ends_with('!');
+        out.push_str(if is_picture {
+            &before[..at - 1]
+        } else {
+            before
+        });
+        if !is_picture {
+            out.push_str(&link[1..middle]);
+        }
+        rest = &link[end..];
+    }
+    out + rest
 }
 
 pub fn shorten(text: &str, length: usize) -> String {
@@ -237,7 +443,7 @@ mod tests {
         assert_eq!(read(librespot), Some((vec![], false)));
         let quote = find(librespot, &own()).unwrap().quote;
         assert!(
-            quote.starts_with("Unmaintained Unfortunately I am"),
+            quote.starts_with("Unmaintained: Unfortunately I am"),
             "{quote}"
         );
         assert!(read("# x\n\n**This project is no longer\nmaintained.**").is_some());
@@ -263,6 +469,82 @@ As of v0.9, gfx-hal is now in maintenance mode. It was                    mainly
         let nphysics = "**This crate is now passively-maintained. It is being superseded by \
                         the [Rapier](https://rapier.rs) project.**";
         assert_eq!(read(nphysics), Some((vec![], true)));
+    }
+
+    /// From real titles and READMEs of December 2026.
+    #[test]
+    fn owners_who_ask() {
+        for text in [
+            "URGENT: LOOKING FOR MAINTAINERS",
+            "Looking for co-maintainers",
+            "Looking for a new developer or maintainer",
+            "Looking for 2 maintainers",
+            "\u{26a0}\u{fe0f} Maintainer Wanted",
+            "**Maintainers are wanted!**",
+            "This project needs a new maintainer",
+            "pipreqs is up for adoption.",
+            "Seeking New Maintainer for hyprland-autoname-workspaces",
+            "Looking for a maintainer, please read",
+            "Project needs a new maintainer",
+        ] {
+            assert!(asks(text), "{text}");
+        }
+        for text in [
+            "Adoption agency: registry fix-up for disconnected targets",
+            "We are not looking for new maintainers",
+            "The maintainers want tests",
+            "Looking for a fast way to write to the people who are the maintainer",
+            "You need a maintainer to approve this",
+            "New maintainer found, thanks",
+            "Maintainer decisions needed: 4 items from PR queue triage",
+            "Task: decide how src/history reaches layer 1 (needs a maintainer call)",
+            "Forge review of #11655 needs a maintainer",
+            "Looking for maintainer feedback on the new API",
+            "We need a new release from maintainers",
+        ] {
+            assert!(!asks(text), "{text}");
+        }
+        let readme = "# x\n\n[![CI](https://ci/x.svg)](https://ci)\n\nA tool. We are \
+            [looking for maintainers](https://github.com/a/x/issues/1) to help! Write to us.";
+        assert_eq!(
+            find_ask(readme).as_deref(),
+            Some("We are looking for maintainers to help!")
+        );
+        let readme = "# x\n\n## :wave: Maintainers wanted\n\nHey there, see https://a.b/c. Bye.";
+        assert_eq!(find_ask(readme).as_deref(), Some("Maintainers wanted"));
+        let readme =
+            "x\n===\n\n_NOTE: v1.2 is looking for a maintainer, see https://a.b/c_ now. Bye.";
+        assert_eq!(
+            find_ask(readme).as_deref(),
+            Some("NOTE: v1.2 is looking for a maintainer, see https://a.b/c now.")
+        );
+        assert_eq!(
+            find_ask("A fork of x, which is looking for a maintainer"),
+            None
+        );
+        assert_eq!(find_ask("```\nlooking for a maintainer\n```"), None);
+    }
+
+    #[test]
+    fn quotes_are_plain_text() {
+        for (text, plain) in [
+            (
+                ":warning: Maintainers Wanted<br/>now",
+                "Maintainers Wanted now",
+            ),
+            ("> [!WARNING]\n> SVGEdit is looking", "SVGEdit is looking"),
+            ("a < b and 10:30: ok", "a < b and 10:30: ok"),
+            ("<a href=\"x\">Help</a> us", "Help us"),
+        ] {
+            assert_eq!(tidy(text), plain);
+        }
+    }
+
+    #[test]
+    fn links_become_their_text() {
+        assert_eq!(without_links("a [b](c) ![d](e) [f] g"), "a b  [f] g");
+        assert_eq!(without_links("[x] see [b](c)"), "[x] see b");
+        assert_eq!(without_links("[unfinished](x"), "[unfinished](x");
     }
 
     #[test]

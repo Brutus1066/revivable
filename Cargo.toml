@@ -1,22 +1,25 @@
 [package]
 name = "revivable"
-version = "1.0.0"
+version = "2.0.0"
 authors = ["LAZYFROG"]
 edition = "2024"
 rust-version = "1.89"
-description = "Find abandoned GitHub projects worth reviving: OSINT, business and other tools, who still wants them, and who already carries them on."
+description = "Find open-source projects that need a new maintainer: owners who ask for help, and quiet projects people still use. Terminal app and CLI."
 repository = "https://github.com/Brutus1066/revivable"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-keywords = ["github", "abandoned", "osint", "business", "open-source"]
-categories = ["command-line-utilities"]
+keywords = ["github", "maintainer", "abandoned", "tui", "open-source"]
+categories = ["command-line-utilities", "development-tools"]
 include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE-*"]
 
 [dependencies]
 anstream = "1.0.1"
 anstyle = "1.0.15"
 clap = { version = "4.6.10", features = ["derive"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 serde_json = "1.0.157"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+unicode-width = "0.2"
 ureq = { version = "3.6.0", features = ["json"] }
 
 [dev-dependencies]

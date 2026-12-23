@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.0 - 2026-12-23
+
+- New: `wanted` finds projects whose owner is asking for a maintainer, in an open issue, the README or the description, and shows the exact words. A [public list](https://github.com/Brutus1066/revivable/blob/wanted/README.md) is made from it every week.
+- New: a full-screen view when you type `revivable` on its own. Results appear while GitHub answers, with the list and one project side by side. It replaces the numbered menu.
+- New: how much a project is really used: downloads from npm, crates.io, PyPI, Packagist and RubyGems, and their marks for deprecated packages. `--github-only` leaves them out.
+- New: `brief` writes a plan for taking a project over, for you or a coding agent.
+- New: `deps` shows which direct dependencies of a folder went quiet and who carries them on, with `--strict` for automatic checks.
+- New: `stars` does the same for the projects you starred.
+- New: `mcp` serves the answers to AI tools.
+- New: the open issues with the most votes, when the owner was last active elsewhere, and how many people wrote the project.
+- New: five more kinds (ai, games, media, desktop, learning), `find --surprise`, `search --raw`, `--sort used` and `new`, and `--table`.
+- New: builds for macOS, on Apple and Intel processors.
+- The text output has a new look that uses the width and theme of your terminal, with plain letters where the font may lack the rest.
+- Changed: an owner's request is an answer of its own, `owner_asks_for_a_maintainer` in JSON, where such projects used to be active or worth a look.
+- `check` takes several projects. JSON has new fields; none were removed or renamed.
+
 ## 1.0.0 - 2026-12-22
 
 - New: `find` brings a mix of quiet projects of one or more kinds: osint, business, privacy, selfhosted, developer and data. It takes turns between many GitHub topics and leaves out lists of links and courses. `--active` finds living projects instead.

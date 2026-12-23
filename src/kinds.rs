@@ -102,6 +102,69 @@ pub const KINDS: &[Kind] = &[
             "csv",
         ],
     },
+    Kind {
+        name: "ai",
+        about: "chatbots, speech, vision and language models",
+        topics: &[
+            "large-language-models",
+            "chatbot",
+            "speech-recognition",
+            "text-to-speech",
+            "computer-vision",
+            "recommender-system",
+        ],
+    },
+    Kind {
+        name: "games",
+        about: "engines, emulators, mods and whole games",
+        topics: &[
+            "game-engine",
+            "emulator",
+            "game-development",
+            "modding",
+            "roguelike",
+            "minecraft-mod",
+        ],
+    },
+    Kind {
+        name: "media",
+        about: "music, video, pictures and podcasts",
+        topics: &[
+            "music-player",
+            "video-player",
+            "podcast",
+            "screenshot",
+            "photo-gallery",
+            "video-editor",
+            "image-editor",
+            "screen-recorder",
+        ],
+    },
+    Kind {
+        name: "desktop",
+        about: "launchers, editors, file and window managers",
+        topics: &[
+            "launcher",
+            "window-manager",
+            "file-manager",
+            "text-editor",
+            "terminal-emulator",
+            "markdown-editor",
+            "productivity",
+            "calendar",
+        ],
+    },
+    Kind {
+        name: "learning",
+        about: "school, languages, maths and recipes",
+        topics: &[
+            "education",
+            "math",
+            "language-learning",
+            "flashcards",
+            "recipes",
+        ],
+    },
 ];
 
 pub fn parse(name: &str) -> Result<&'static Kind, String> {
@@ -191,7 +254,7 @@ mod tests {
             let is_topic = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
             assert!(kind.topics.iter().all(|topic| topic.chars().all(is_topic)));
         }
-        assert!(parse("games").unwrap_err().contains("business"));
+        assert!(parse("gardening").unwrap_err().contains("business"));
     }
 
     #[test]

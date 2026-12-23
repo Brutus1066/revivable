@@ -1,70 +1,129 @@
-mod menu;
-
-use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use revivable::collect::{self, Filter};
+use clap::builder::styling::{AnsiColor, Styles};
+use clap::{Args, CommandFactory, Parser, Subcommand};
+use ratatui::crossterm::terminal;
+use revivable::app;
+use revivable::brief::brief;
+use revivable::collect::Filter;
 use revivable::date::{today, years_before};
-use revivable::github::{Api, token};
-use revivable::kinds::{self, Kind};
+use revivable::engine::{Engine, Event, Outcome, Request, Sort, surprise};
+use revivable::github::token;
+use revivable::kinds::{self, KINDS, Kind};
+use revivable::mcp;
 use revivable::name::Name;
 use revivable::report::{self, Item};
-use revivable::verdict::decide;
-use std::cmp::Reverse;
+use revivable::view;
+use serde_json::{Value, json};
 use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Find quiet open-source projects worth reviving, and see whether someone
-/// already carries them on.
+const STYLES: Styles = Styles::styled()
+    .header(AnsiColor::BrightGreen.on_default().bold())
+    .usage(AnsiColor::BrightGreen.on_default().bold())
+    .literal(AnsiColor::BrightCyan.on_default())
+    .placeholder(AnsiColor::BrightYellow.on_default());
+
+/// Find open-source projects that need a new maintainer: the ones whose owner
+/// is asking, and the quiet ones people still use.
 #[derive(Parser)]
 #[command(
     version,
+    styles = STYLES,
     after_help = "Examples:
-  revivable                              the menu
-  revivable find osint business          a mix of both
-  revivable find business --active       living ones, to use or to help
-  revivable check plietar/librespot
-  revivable search --language rust --min-stars 500 --quiet-years 4
-  revivable search terminal music --license mit"
+  revivable                              the full-screen view
+  revivable wanted --language rust       owners asking for help
+  revivable find games media             quiet projects of some kinds
+  revivable find --surprise              a random corner of GitHub
+  revivable check plietar/librespot      everything about one project
+  revivable brief request/request        a plan for taking it over
+  revivable deps .                       which of your dependencies went quiet
+  revivable stars                        which of your stars went quiet"
 )]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
+    /// Ask only GitHub, not npm, crates.io, PyPI, Packagist or RubyGems
+    #[arg(long, global = true)]
+    github_only: bool,
+    /// Plain letters instead of stars, bars and arrows
+    #[arg(long, global = true)]
+    ascii: bool,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Find a mix of quiet projects of some kinds
+    /// Projects whose owner is asking for a maintainer
+    Wanted(Wanted),
+    /// A mix of quiet projects of some kinds
     #[command(after_help = kinds_help())]
     Find(Find),
-    /// Look closely at one project
+    /// Quiet projects by words, language and more
+    Search(Search),
+    /// Look closely at one project or several
     Check {
         /// OWNER/NAME or its github.com address
-        #[arg(value_parser = Name::parse)]
-        repo: Name,
+        #[arg(required = true, num_args = 1..=50, value_parser = Name::parse)]
+        repos: Vec<Name>,
         #[command(flatten)]
         output: Output,
     },
-    /// Search quiet projects by words, language and more
-    Search(Search),
+    /// A plan for taking a project over, in Markdown
+    Brief {
+        /// OWNER/NAME or its github.com address
+        #[arg(value_parser = Name::parse)]
+        repo: Name,
+    },
+    /// Which direct dependencies of a folder went quiet, and who carries them on
+    Deps {
+        /// Has package.json, Cargo.toml, pyproject.toml, requirements.txt,
+        /// composer.json, Gemfile or go.mod
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Exit with 1 when something needs a look, for automatic checks
+        #[arg(long)]
+        strict: bool,
+        /// How many to check
+        #[arg(long, value_name = "N", default_value_t = 100,
+              value_parser = clap::value_parser!(u32).range(1..=500))]
+        limit: u32,
+        #[arg(long, value_enum, default_value_t)]
+        sort: Sort,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Which starred projects went quiet, and who carries them on
+    Stars {
+        /// A GitHub user; without one, you
+        user: Option<String>,
+        /// Nothing pushed for this many years
+        #[arg(long, value_name = "N", default_value_t = 2,
+              value_parser = clap::value_parser!(u32).range(1..=20))]
+        quiet_years: u32,
+        /// How many to check
+        #[arg(long, value_name = "N", default_value_t = 30,
+              value_parser = clap::value_parser!(u32).range(1..=200))]
+        limit: u32,
+        #[arg(long, value_enum, default_value_t)]
+        sort: Sort,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Serve these answers to an AI tool (Model Context Protocol)
+    #[command(after_help = "For Claude Code:\n  claude mcp add revivable -- revivable mcp")]
+    Mcp,
 }
 
 fn kinds_help() -> String {
-    let lines: Vec<String> = kinds::KINDS
+    let lines: Vec<String> = KINDS
         .iter()
         .map(|kind| format!("  {:<11} {}", kind.name, kind.about))
         .collect();
     format!("Kinds:\n{}", lines.join("\n"))
 }
 
-#[derive(Clone, Copy, Default, ValueEnum)]
-enum Sort {
-    /// Most new issues and pull requests in the last year first
-    #[default]
-    Wanted,
-    /// Most stars first
-    Stars,
-}
-
-#[derive(Args, Default)]
+#[derive(Args)]
 struct FilterArgs {
     /// Such as rust or "c++"
     #[arg(short, long)]
@@ -107,15 +166,25 @@ impl FilterArgs {
 }
 
 #[derive(Args)]
-struct Find {
-    /// One or more kinds; without any, osint and business
-    #[arg(value_name = "KIND", value_parser = kinds::parse)]
-    kinds: Vec<&'static Kind>,
-    /// Projects that are alive instead, to use or to help
-    #[arg(long, conflicts_with_all = ["archived", "quiet_years"])]
-    active: bool,
+struct Wanted {
+    /// Such as rust or "c++"
+    #[arg(short, long)]
+    language: Option<String>,
+    /// Fewest stars
+    #[arg(long, value_name = "N", default_value_t = 100)]
+    min_stars: u64,
+    /// How far back an open request may be
+    #[arg(long, value_name = "N", default_value_t = 2,
+          value_parser = clap::value_parser!(u32).range(1..=20))]
+    years: u32,
     #[command(flatten)]
-    filter: FilterArgs,
+    page: Page,
+    #[command(flatten)]
+    output: Output,
+}
+
+#[derive(Args)]
+struct Page {
     /// Leave out the first N, to see the next ones
     #[arg(long, value_name = "N", default_value_t = 0,
           value_parser = clap::value_parser!(u32).range(0..=400))]
@@ -124,34 +193,42 @@ struct Find {
     #[arg(long, value_name = "N", default_value_t = 16,
           value_parser = clap::value_parser!(u32).range(1..=100))]
     limit: u32,
-    /// What comes first
-    #[arg(long, value_enum, default_value_t)]
-    sort: Sort,
+    /// What comes first (wanted: stars, find: wanted)
+    #[arg(long, value_enum)]
+    sort: Option<Sort>,
+}
+
+#[derive(Args)]
+struct Find {
+    /// One or more kinds; without any, osint and business
+    #[arg(value_name = "KIND", value_parser = kinds::parse)]
+    kinds: Vec<&'static Kind>,
+    /// Pick the kinds and the place to start at random
+    #[arg(long, conflicts_with_all = ["kinds", "skip"])]
+    surprise: bool,
+    /// Projects that are alive instead, to use or to help
+    #[arg(long, conflicts_with_all = ["archived", "quiet_years"])]
+    active: bool,
+    #[command(flatten)]
+    filter: FilterArgs,
+    #[command(flatten)]
+    page: Page,
     #[command(flatten)]
     output: Output,
 }
 
-impl Default for Find {
-    fn default() -> Self {
-        Self {
-            kinds: Vec::new(),
-            active: false,
-            filter: FilterArgs::default(),
-            skip: 0,
-            limit: 16,
-            sort: Sort::default(),
-            output: Output::default(),
-        }
-    }
-}
-
-#[derive(Args, Default)]
+#[derive(Args)]
 struct Search {
     /// Words in the name, description or README
     words: Vec<String>,
     /// A GitHub topic, such as cli
     #[arg(long)]
     topic: Option<String>,
+    /// GitHub's own search language instead of the other filters
+    #[arg(long, value_name = "QUERY", conflicts_with_all = [
+        "words", "topic", "language", "license", "min_stars", "quiet_years", "archived", "max_size"
+    ])]
+    raw: Option<String>,
     #[command(flatten)]
     filter: FilterArgs,
     /// How many to check, up to 100
@@ -165,7 +242,7 @@ struct Search {
     output: Output,
 }
 
-#[derive(Args, Default)]
+#[derive(Args)]
 struct Output {
     /// Machine-readable output
     #[arg(long)]
@@ -173,32 +250,33 @@ struct Output {
     /// A report to save or paste
     #[arg(long, conflicts_with = "json")]
     markdown: bool,
+    /// The same as a short Markdown table
+    #[arg(long, conflicts_with_all = ["json", "markdown"])]
+    table: bool,
 }
 
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
-        Some(Command::Find(options)) => token().and_then(|token| {
-            let (items, note) = find(&Api::new(token), &options)?;
-            Ok(show(&items, &options.output, serde_json::json!({}), &note))
-        }),
-        Some(Command::Check { repo, output }) => check(&repo, &output),
-        Some(Command::Search(options)) => search(&options),
-        // Scripts and pipes get the help, as before.
-        None if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => menu::run(),
+    let cli = Cli::parse();
+    let has_screen = std::io::stdout().is_terminal();
+    view::use_rich_signs(has_screen && !cli.ascii && shows_rich_signs());
+    let engine = || token().map(|token| Engine::new(token, !cli.github_only));
+    let result = match cli.command {
+        Some(command) => engine().and_then(|engine| run(&engine, command)),
+        // Scripts and pipes get the help.
+        None if std::io::stdin().is_terminal() && has_screen => {
+            engine().and_then(|engine| app::run(engine).map(|()| (String::new(), 0)))
+        }
         None => {
-            let _ = write!(
-                anstream::stderr(),
-                "{}",
-                Cli::command().render_help().ansi()
-            );
+            let help = Cli::command().render_help();
+            let _ = write!(anstream::stderr(), "{}", help.ansi());
             return ExitCode::from(2);
         }
     };
     match result {
-        Ok(text) => {
+        Ok((text, code)) => {
             let mut out = anstream::stdout().lock();
             let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
-            ExitCode::SUCCESS
+            ExitCode::from(code)
         }
         Err(text) => {
             let _ = writeln!(anstream::stderr(), "error: {}", report::clean(&text));
@@ -207,143 +285,223 @@ fn main() -> ExitCode {
     }
 }
 
-type Found = (Name, Option<&'static str>);
-
-fn assess(api: &Api, found: &[Found], today: &str) -> Result<Vec<Item>, String> {
-    let since = years_before(today, 1);
-    let names: Vec<Name> = found.iter().map(|(name, _)| name.clone()).collect();
-    let evidence = collect::assess(api, &names, &since)?;
-    let judge = |(evidence, (_, topic)): (Option<_>, &Found)| {
-        let evidence = evidence?;
-        Some(Item {
-            decision: decide(&evidence, &since),
-            evidence,
-            topic: *topic,
-        })
-    };
-    Ok(evidence.into_iter().zip(found).filter_map(judge).collect())
-}
-
-fn check(repo: &Name, output: &Output) -> Result<String, String> {
-    let api = Api::new(token()?);
-    let items = assess(&api, &[(repo.clone(), None)], &today())?;
-    let item = items
-        .first()
-        .ok_or_else(|| format!("GitHub has no public repository {repo}; check the spelling"))?;
-    Ok(if output.json {
-        format!("{:#}\n", item.json())
-    } else if output.markdown {
-        item.markdown()
-    } else {
-        item.text()
-    })
-}
-
-/// Checks them all and puts them in order.
-fn assess_all(api: &Api, found: &[Found], sort: Sort) -> Result<Vec<Item>, String> {
-    if std::io::stderr().is_terminal() && !found.is_empty() {
-        let noun = if found.len() == 1 {
-            "project"
-        } else {
-            "projects"
-        };
-        eprintln!("Checking {} {noun}...", found.len());
+/// The old Windows console has no font for them, and neither has a Linux
+/// console without UTF-8.
+fn shows_rich_signs() -> bool {
+    let has = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if cfg!(windows) {
+        return has("WT_SESSION") || has("TERM_PROGRAM") || has("ALACRITTY_WINDOW_ID");
     }
-    let mut items = assess(api, found, &today())?;
-    items.sort_by_key(|item| {
-        let project = &item.evidence.project;
-        let asked = match sort {
-            Sort::Wanted => project.demand.asked(),
-            Sort::Stars => 0,
-        };
-        (item.decision.verdict, Reverse((asked, project.stars)))
-    });
-    Ok(items)
+    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
+    let is_utf8 = |name: String| name.to_lowercase().replace('-', "").contains("utf8");
+    locale.is_some_and(is_utf8) && std::env::var("TERM").is_ok_and(|term| term != "linux")
 }
 
-fn show(items: &[Item], output: &Output, more: serde_json::Value, note: &str) -> String {
+type Shown = Result<(String, u8), String>;
+
+fn run(engine: &Engine, command: Command) -> Shown {
+    match command {
+        Command::Wanted(options) => {
+            let request = Request::Wanted {
+                filter: Filter {
+                    language: options.language,
+                    min_stars: options.min_stars,
+                    day: years_before(engine.today(), options.years),
+                    ..Filter::default()
+                },
+                skip: options.page.skip as usize,
+                limit: options.page.limit as usize,
+            };
+            let sort = options.page.sort.unwrap_or(request.usual_sort());
+            list(engine, &request, sort, &options.output)
+        }
+        Command::Find(options) => find(engine, &options),
+        Command::Search(options) => {
+            let words = options.words.join(" ");
+            let request = Request::Search {
+                filter: Filter {
+                    words: Some(words).filter(|words| !words.trim().is_empty()),
+                    topic: options.topic,
+                    raw: options.raw,
+                    ..options.filter.filter(100, false)
+                },
+                limit: options.limit as usize,
+            };
+            list(engine, &request, options.sort, &options.output)
+        }
+        Command::Check { repos, output } => check(engine, repos, &output),
+        Command::Brief { repo } => {
+            let outcome = ask(engine, &Request::Check(vec![repo.clone()]), Sort::Wanted)?;
+            let item = outcome.items.first().ok_or_else(|| missing(&repo))?;
+            Ok((brief(item), 0))
+        }
+        Command::Deps {
+            folder,
+            strict,
+            limit,
+            sort,
+            output,
+        } => {
+            let limit = limit as usize;
+            let outcome = ask(engine, &Request::Deps { folder, limit }, sort)?;
+            let code = match (strict, outcome.items.is_empty(), outcome.is_partial) {
+                (true, false, _) => 1,
+                // Nothing found, but not everything was looked at.
+                (true, true, true) => 2,
+                _ => 0,
+            };
+            Ok((show(outcome, &output), code))
+        }
+        Command::Stars {
+            user,
+            quiet_years,
+            limit,
+            sort,
+            output,
+        } => {
+            let request = Request::Stars {
+                user,
+                day: years_before(engine.today(), quiet_years),
+                limit: limit as usize,
+            };
+            list(engine, &request, sort, &output)
+        }
+        Command::Mcp => {
+            if std::io::stdin().is_terminal() {
+                eprintln!("Waiting for an AI tool to talk to. Ctrl+C ends it.");
+            }
+            mcp::serve(engine, std::io::stdin().lock(), std::io::stdout().lock())
+                .map_err(|e| e.to_string())?;
+            Ok((String::new(), 0))
+        }
+    }
+}
+
+fn missing(repo: &Name) -> String {
+    format!("GitHub has no public repository {repo}; check the spelling")
+}
+
+fn find(engine: &Engine, options: &Find) -> Shown {
+    let mut skip = options.page.skip as usize;
+    let mut chosen: Vec<&'static Kind> = Vec::new();
+    for kind in &options.kinds {
+        if !chosen.contains(kind) {
+            chosen.push(*kind);
+        }
+    }
+    if options.surprise {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let seed = now.map_or(1, |now| now.as_nanos() as u64);
+        (chosen, skip) = surprise(KINDS, seed);
+        let names: Vec<&str> = chosen.iter().map(|kind| kind.name).collect();
+        eprintln!("revivable find {} --skip {skip}", names.join(" "));
+    } else if chosen.is_empty() {
+        chosen = vec![kinds::parse("osint")?, kinds::parse("business")?];
+    }
+    let request = Request::Find {
+        kinds: chosen,
+        filter: options.filter.filter(50, options.active),
+        skip,
+        limit: options.page.limit as usize,
+    };
+    let sort = options.page.sort.unwrap_or(request.usual_sort());
+    list(engine, &request, sort, &options.output)
+}
+
+fn check(engine: &Engine, repos: Vec<Name>, output: &Output) -> Shown {
+    let asked = repos.len();
+    let first = repos[0].clone();
+    let mut outcome = ask(engine, &Request::Check(repos), Sort::Wanted)?;
+    let gone = asked.saturating_sub(outcome.items.len());
+    match outcome.items.as_slice() {
+        [] => return Err(missing(&first)),
+        [item] if asked == 1 => {
+            let text = if output.json {
+                format!("{:#}\n", item.json())
+            } else if output.markdown {
+                item.markdown()
+            } else if output.table {
+                report::table(&outcome.items)
+            } else {
+                view::paint(&view::detail(item, width()))
+            };
+            return Ok((text, 0));
+        }
+        _ => {}
+    }
+    if gone > 0 {
+        outcome.notes.push(format!(
+            "{gone} of the {asked} were not found, or are the same project under another name."
+        ));
+    }
+    Ok((show(outcome, output), 0))
+}
+
+fn list(engine: &Engine, request: &Request, sort: Sort, output: &Output) -> Shown {
+    ask(engine, request, sort).map(|outcome| (show(outcome, output), 0))
+}
+
+/// Runs a request, with a line of progress for people.
+fn ask(engine: &Engine, request: &Request, sort: Sort) -> Result<Outcome, String> {
+    let is_watched = std::io::stderr().is_terminal();
+    let (total, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let say = |text: &str| {
+        if is_watched {
+            eprint!("\r{text:<40}\r{text}");
+        }
+    };
+    say("Asking...");
+    let outcome = engine.run(request, sort, &|event| match event {
+        Event::Total(n) => total.store(n, Ordering::Relaxed),
+        Event::Found(_) | Event::LeftOut => {
+            let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+            say(&format!(
+                "Checked {done} of {}",
+                total.load(Ordering::Relaxed)
+            ));
+        }
+    });
+    if is_watched {
+        eprint!("\r{:<40}\r", "");
+    }
+    outcome
+}
+
+fn width() -> usize {
+    let is_screen = std::io::stdout().is_terminal();
+    let size = is_screen.then(terminal::size).and_then(Result::ok);
+    // A few terminals say 0.
+    let columns = size.map_or(100, |(columns, _)| usize::from(columns));
+    if columns == 0 {
+        80
+    } else {
+        columns.saturating_sub(1).clamp(40, 110)
+    }
+}
+
+fn show(outcome: Outcome, output: &Output) -> String {
     if output.json {
-        let mut all = more;
-        all["projects"] = items.iter().map(Item::json).collect();
+        let mut all = match outcome.more {
+            Value::Object(more) => Value::Object(more),
+            _ => json!({}),
+        };
+        all["notes"] = json!(outcome.notes);
+        all["next_skip"] = json!(outcome.next);
+        all["projects"] = outcome.items.iter().map(Item::json).collect();
         format!("{all:#}\n")
     } else if output.markdown {
-        report::markdown(items)
+        report::markdown(&outcome.items)
+    } else if output.table {
+        report::table(&outcome.items)
     } else {
-        format!("{}{note}", report::list(items))
-    }
-}
-
-fn search_with(api: &Api, options: &Search) -> Result<(Vec<Item>, u64, String), String> {
-    let words = options.words.join(" ");
-    let filter = Filter {
-        words: Some(words).filter(|words| !words.trim().is_empty()),
-        topic: options.topic.clone(),
-        ..options.filter.filter(100, false)
-    };
-    let (names, total) = collect::search(api, &filter, options.limit as usize)?;
-    let found: Vec<Found> = names.into_iter().map(|name| (name, None)).collect();
-    let items = assess_all(api, &found, options.sort)?;
-    let shown = items.len() as u64;
-    let note = if (1..total).contains(&shown) {
-        format!("\nThese are the {shown} with the most stars, of {total}. --limit shows more.\n")
-    } else {
-        String::new()
-    };
-    Ok((items, total, note))
-}
-
-fn search(options: &Search) -> Result<String, String> {
-    let (items, total, note) = search_with(&Api::new(token()?), options)?;
-    let more = serde_json::json!({ "total": total });
-    Ok(show(&items, &options.output, more, &note))
-}
-
-/// For the menu.
-fn search_text(api: &Api, words: String) -> Result<(Vec<Item>, String), String> {
-    let options = Search {
-        words: vec![words],
-        limit: 15,
-        ..Search::default()
-    };
-    search_with(api, &options).map(|(items, _, note)| (items, note))
-}
-
-fn find(api: &Api, options: &Find) -> Result<(Vec<Item>, String), String> {
-    let mut kinds = Vec::new();
-    for kind in &options.kinds {
-        if !kinds.contains(kind) {
-            kinds.push(*kind);
-        }
-    }
-    if kinds.is_empty() {
-        kinds = ["osint", "business"]
-            .into_iter()
-            .map(kinds::parse)
-            .collect::<Result<_, _>>()?;
-    }
-    let (skip, limit) = (options.skip as usize, options.limit as usize);
-    let filter = options.filter.filter(50, options.active);
-    let mixed = collect::search_kinds(api, &kinds, &filter, skip + limit)?;
-    let found: Vec<Found> = mixed
-        .found
-        .into_iter()
-        .skip(skip)
-        .map(|(name, topic)| (name, Some(topic)))
-        .collect();
-    let items = assess_all(api, &found, options.sort)?;
-    let mut note = String::new();
-    if !items.is_empty() {
-        note = format!(
-            "\nA mix from {} GitHub topics.",
-            kinds.iter().map(|kind| kind.topics.len()).sum::<usize>()
+        let mut notes = outcome.notes;
+        notes.extend(
+            outcome
+                .next
+                .map(|next| format!("The next ones: --skip {next}")),
         );
-        if mixed.left_out > 0 {
-            note += &format!(" Left out: {} lists, courses and the like.", mixed.left_out);
-        }
-        if found.len() == limit {
-            note += &format!(" The next ones: --skip {}", skip + limit);
-        }
-        note.push('\n');
+        view::paint(&view::list(&outcome.items, &notes, width()))
     }
-    Ok((items, note))
 }

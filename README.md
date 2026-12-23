@@ -1,10 +1,20 @@
 # revivable
 
-Find abandoned open-source projects on GitHub that are worth reviving: OSINT tools, business software and more. See who still wants them, and whether someone already carries them on.
+Popular open-source projects ask for a new maintainer every week, and hardly anyone sees it. revivable finds them, right in your terminal: projects whose **owner is asking for help**, and quiet ones that people still download by the million.
 
-![A mix of quiet OSINT and business projects, each with its link, licence and what people asked for in the last year](https://raw.githubusercontent.com/Brutus1066/revivable/main/docs/revivable.png)
+![The full-screen view: owners who ask for a maintainer on the left, everything about one project on the right](https://raw.githubusercontent.com/Brutus1066/revivable/main/docs/revivable.gif)
 
-Popular projects go quiet all the time, and the person who picks one up is often hard to find: a fork among thousands, or a new repository that is not marked as a fork at all. revivable looks for them and shows the evidence.
+Found on 23 December 2026, with the owner's own words:
+
+| Project | Stars | The owner says |
+|---|---:|---|
+| [sequelize/sequelize](https://github.com/sequelize/sequelize) | 30,391 | "Seeking New Maintainers for Sequelize!" |
+| [ether/etherpad](https://github.com/ether/etherpad) | 18,676 | "We are actively looking for maintainers." |
+| [PyGithub/PyGithub](https://github.com/PyGithub/PyGithub) | 7,828 | "We're actively seeking maintainers that will triage issues and pull requests and cut releases." |
+| [burnash/gspread](https://github.com/burnash/gspread) | 7,506 | "Maintainer needed" (33.5 million downloads a month) |
+| [DATA-DOG/go-sqlmock](https://github.com/DATA-DOG/go-sqlmock) | 6,575 | "Looking for maintainers" |
+
+**[See the whole list](https://github.com/Brutus1066/revivable/blob/wanted/README.md)**, made again every week.
 
 ## Install
 
@@ -14,15 +24,15 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/Brutus1066/revivable/main/install.ps1 | iex
 ```
 
-On Linux:
+On Linux and macOS:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Brutus1066/revivable/main/install.sh | sh
 ```
 
-Both download the newest release, check its SHA-256, and put `revivable` on your PATH so it runs from any terminal: `%LOCALAPPDATA%\Programs\revivable` on Windows, `~/.local/bin` on Linux. Run them again to update. No administrator rights needed.
+Both download the newest release, check its SHA-256, and put `revivable` on your PATH: `%LOCALAPPDATA%\Programs\revivable` on Windows, `~/.local/bin` elsewhere. Run them again to update. No administrator rights needed.
 
-Or download a file from [Releases](https://github.com/Brutus1066/revivable/releases), or build it with Rust 1.89 or newer, on any system:
+Or download a file from [Releases](https://github.com/Brutus1066/revivable/releases), or build it with Rust 1.89 or newer:
 
 ```sh
 cargo install revivable --locked
@@ -30,48 +40,73 @@ cargo install revivable --locked
 
 GitHub's search needs a login. If you use [`gh`](https://cli.github.com), run `gh auth login` once. Otherwise set `GH_TOKEN` to a token; one without any permissions is enough.
 
-## Usage
+## Start here
 
-Type `revivable` on its own for a menu. Or ask directly:
+Type `revivable`. Choose with the arrow keys and Enter; `?` shows all keys, `o` opens a project in your browser, `b` saves a plan for taking it over. The top line always shows the same thing as a command, so you can move on to these when you like:
+
+| Command | What you get |
+|---|---|
+| `revivable wanted` | Projects whose owner is looking for a maintainer, with the request |
+| `revivable find games media` | A mix of quiet projects of some kinds |
+| `revivable find --surprise` | A random corner of GitHub, for ideas |
+| `revivable search terminal music` | Quiet projects with your words |
+| `revivable check OWNER/NAME` | Everything about one project, or several |
+| `revivable brief OWNER/NAME` | A plan for taking it over, for you or a coding agent |
+| `revivable deps .` | Which of your direct dependencies went quiet, and who carries them on |
+| `revivable stars` | Which projects you starred went quiet |
+| `revivable mcp` | The same answers for AI tools |
+
+## What it tells you
+
+- **Does the owner want help?** Open issues by the owner, and the README and description, with the exact words and a link. It also shows when the owner was last active elsewhere.
+- **Is it still used?** Downloads from npm, crates.io, PyPI, Packagist and RubyGems, only when the registry names this very project as the package's home. Marks such as npm's "deprecated" too.
+- **What do people want from it?** The open issues with the most votes, and how many issues, pull requests and forks came in the last year.
+- **Does someone already carry it on?** Forks with real work, and copies that GitHub does not list as forks, found by their shared commits.
+- **May you use the code?** The licence, and what it allows in one line.
+
+There are no scores. Only facts with links, so you can judge for yourself.
+
+```
+$ revivable deps .
+| WORTH A LOOK 1
+   1  left-pad/left-pad                                                                     * 1,301
+      quiet for 7 years 9 months - JavaScript - MIT - 53 KB - npm left-pad
+      8.0M downloads a month, npm left-pad
+      npm: use String.prototype.padStart()
+
+| MOVED ON 1
+   2  request/request                                                                      * 25,464
+      The fork postmanlabs/postman-request carries it on.
+      quiet for 6 years 10 months - JavaScript - Apache-2.0 - 2 MB - npm request
+      58.4M downloads a month, npm request
+      -> now at https://github.com/postmanlabs/postman-request
+```
+
+(shortened)
+
+## The takeover plan
+
+`revivable brief OWNER/NAME > plan.md` writes down what to do and in which order: ask the owner first (with a draft to put in your own words), what the licence asks of you, what people want, who else is working on it, and the first steps with the usual build and test commands for the language. It ends with rules for a coding agent, such as reading scripts before running them and not posting anything without your yes.
+
+## With AI tools
+
+revivable speaks the Model Context Protocol, so an assistant can look for projects itself. For Claude Code:
 
 ```sh
-revivable find osint business       # a mix of both; the same as just: revivable find
-revivable find business --active    # living projects, to use or to help
-revivable check helpyio/helpy       # everything about one project
-revivable search terminal music     # your own words
+claude mcp add revivable -- revivable mcp
 ```
 
-`find` looks under many GitHub topics at once and takes one from each in turn, so that you get a real mixture and not the same famous names. Lists of links, tutorials and courses are left out, and it says how many.
+Other tools want the command `revivable` with the argument `mcp`. It offers `wanted`, `find`, `search`, `check` and `brief`, all read-only.
 
-```
-WORTH A LOOK
-   4. helpyio/helpy  helpdesk
-      https://github.com/helpyio/helpy
-      Helpy is a modern, open source helpdesk customer support application. Features
-      include knowledgebase, community discussions and support tickets integrated
-      with...
-      2466 stars, 111 open issues, Ruby, 88 MB, MIT
-      Last commit 2021-10-20. Last year: 1 pull request, 7 forks
-      Website http://helpy.io/?source=ghh
-   5. s0md3v/ReconDog  subdomain-enumeration
-      https://github.com/s0md3v/ReconDog
-      Reconnaissance Swiss Army Knife
-      2157 stars, 13 open issues, Python, 47 KB, Apache-2.0
-      Last commit 2019-04-04. Last year: 1 pull request, 25 forks
-      Also active: https://github.com/v664/recondog
+## In scripts and automatic checks
 
-MOVED ON
-  16. smartstore/SmartStoreNET  ecommerce
-      https://github.com/smartstore/SmartStoreNET
-      Open Source ASP.NET MVC Enterprise eCommerce Shopping Cart Solution
-      Its README sends people to smartstore/Smartstore, which is active.
-      ...
-      Now at https://github.com/smartstore/Smartstore
-```
+`--json` gives everything, `--markdown` a report, `--table` a short table for a README.
 
-(shortened, December 2026)
+`revivable deps --strict` exits with 1 when a direct dependency needs a look, and with 2 when some could not be checked. It reads package.json, Cargo.toml, pyproject.toml, requirements.txt, composer.json, Gemfile and go.mod. Quiet can also mean finished, so treat it as a reminder, not an alarm.
 
-Most terminals open a link when you Ctrl+click it.
+Otherwise every answer exits with 0, and errors with 2.
+
+## Options
 
 | Kind for `find` | |
 |---|---|
@@ -81,40 +116,41 @@ Most terminals open a link when you Ctrl+click it.
 | `selfhosted` | Things to run on your own server |
 | `developer` | Command-line and programming tools |
 | `data` | Scraping, documents, maps and charts |
+| `ai` | Chatbots, speech, vision and language models |
+| `games` | Engines, emulators, mods and whole games |
+| `media` | Music, video, pictures and podcasts |
+| `desktop` | Launchers, editors, file and window managers |
+| `learning` | School, languages, maths and recipes |
 
-| Option for `find` and `search` | |
+| Option | |
 |---|---|
 | `-l`, `--language NAME` | Such as `rust` or `"c++"` |
+| `--min-stars N` | Fewest stars (`wanted` and `search`: 100, `find`: 50) |
+| `--sort ORDER` | `wanted` (most requests and votes), `stars`, `used` (most downloads) or `new` |
+| `--limit N`, `--skip N` | How many to check, and where to start |
+| `--quiet-years N` | Nothing pushed for this many years (`find` and `search`: 3) |
 | `--license NAME` | GitHub's short name, such as `mit` |
-| `--min-stars N` | Fewest stars (`find`: 50, `search`: 100) |
-| `--quiet-years N` | Nothing pushed for this many years (3) |
 | `--archived` | Only projects their owner has archived |
 | `--max-size KB` | Largest repository size |
-| `--limit N` | How many to check, up to 100 (`find`: 16, `search`: 15) |
-| `--sort wanted` or `stars` | What comes first (`wanted`) |
-| `--active` | `find` only: projects that are alive |
-| `--skip N` | `find` only: leave out the first N, to see the next ones |
-| `--topic NAME` | `search` only: a GitHub topic, such as `cli` |
+| `--active` | `find`: projects that are alive, to use or to help |
+| `--topic NAME` | `search`: a GitHub topic, such as `cli` |
+| `--raw "QUERY"` | `search`: [GitHub's own search language](https://docs.github.com/en/search-github/searching-on-github/searching-for-repositories) |
+| `--years N` | `wanted`: how old an open request may be (2) |
+| `--github-only` | Do not ask the package registries |
+| `--ascii` | Plain letters instead of stars and bars |
 
-All commands have `--json` for scripts and `--markdown` for a report. Checking 15 projects takes about half a minute.
-
-## Do people still want it?
-
-A project can be dead and still needed. "Last year" counts the new issues, pull requests and forks that people made in the last year, whether or not anyone answered. Within each answer, projects with the most new issues and pull requests come first. Bots are not counted. It reads the newest 50 of each, so a busy project shows "at least".
-
-`check` also shows what a licence allows in one line, whether there are tests, automatic checks and a Docker file, and links to issues that ask about the project's future.
+`revivable COMMAND --help` lists what each command takes. Colours follow your terminal's theme, and `NO_COLOR` turns them off. Checking 16 projects takes about half a minute; in the full-screen view they appear as they come in.
 
 ## The answers
 
 | Answer | Meaning |
 |---|---|
+| **OWNER ASKS FOR A MAINTAINER** | In an open issue, the README or the description. Read the request: sometimes it is only for a part, such as a plugin. |
 | **WORTH A LOOK** | It is quiet, it has a licence GitHub recognises, and no successor was found. Quiet means no work by a person for a year, or a README or archive mark that says it stopped. |
 | **NO CLEAR LICENCE** | The same, but GitHub finds no licence or does not recognise it. Sort that out first. |
 | **MOVED ON** | Someone carries it on, and it says who. |
 | **STILL ACTIVE** | People have worked on it in the last year. |
 | **UNCLEAR** | Not everything could be read, so there is no answer. |
-
-Every answer exits with 0. Errors, such as a wrong name or no connection, exit with 2.
 
 ## What counts as a successor
 
@@ -130,17 +166,22 @@ Enough stars means 10, or one for every 1000 stars of the project if that is mor
 ## What it does not mean
 
 - Quiet can mean finished. Some small tools need no more commits.
+- A request in a README can be old, and the place may be taken. The dates are there; ask before you plan.
 - It can miss a successor, such as a rewrite with a new name that nobody mentions. Read the project's newest issues before you start.
-- It understands README notices in English, near the top of a README in the main folder.
-- `search` starts from GitHub's date of the last push, to any branch. A project with a recent push but no real work is left out; `check` still reads it properly.
+- It understands requests and notices in English, near the top of a README in the main folder.
+- Downloads count machines as well as people, and RubyGems only gives a total since the beginning.
 - `find` trusts the topics that owners choose, so now and then something lands under the wrong one.
 - The licence is GitHub's reading of the file, and its one-line meaning is a summary, not legal advice.
 
-Before you take over a project, ask its owner. Many are glad to hand it on.
-
 ## What leaves your computer
 
-Only requests to GitHub, with your token. It changes nothing there: it never forks, stars or writes. Private repositories are left out of searches and successors.
+Requests to GitHub, with your token, and requests to the package registries (npm, crates.io, PyPI and pypistats.org, Packagist, RubyGems), which only see package names and never your token. `--github-only` leaves the registries out. `deps` sends the names of your direct dependencies, so do not use it on a folder whose dependencies are secret.
+
+It changes nothing anywhere: it never posts, forks or stars. Private repositories are left out.
+
+## Is your project on the list, or missing?
+
+The list only repeats public requests by a project's own people. Close the issue or change the README, and it is gone the next week. To get on it, open an issue titled "Looking for a maintainer" in your own repository, or say so near the top of your README.
 
 ## Licence
 

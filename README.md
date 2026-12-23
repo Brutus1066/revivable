@@ -14,7 +14,7 @@ Found on 23 December 2026, with the owner's own words:
 | [burnash/gspread](https://github.com/burnash/gspread) | 7,506 | "Maintainer needed" (33.5 million downloads a month) |
 | [DATA-DOG/go-sqlmock](https://github.com/DATA-DOG/go-sqlmock) | 6,575 | "Looking for maintainers" |
 
-**[See the whole list](https://github.com/Brutus1066/revivable/blob/wanted/README.md)**, made again every week.
+**[See the whole list](https://github.com/Brutus1066/revivable/blob/wanted/README.md)** of almost 300 projects, made again every Monday.
 
 ## Install
 
@@ -127,7 +127,7 @@ Otherwise every answer exits with 0, and errors with 2.
 | `-l`, `--language NAME` | Such as `rust` or `"c++"` |
 | `--min-stars N` | Fewest stars (`wanted` and `search`: 100, `find`: 50) |
 | `--sort ORDER` | `wanted` (most requests and votes), `stars`, `used` (most downloads) or `new` |
-| `--limit N`, `--skip N` | How many to check, and where to start |
+| `--limit N`, `--skip N` | How many to show, and where to start |
 | `--quiet-years N` | Nothing pushed for this many years (`find` and `search`: 3) |
 | `--license NAME` | GitHub's short name, such as `mit` |
 | `--archived` | Only projects their owner has archived |

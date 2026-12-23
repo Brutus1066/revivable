@@ -183,7 +183,10 @@ pub fn asks(sentence: &str) -> bool {
     if REFUSALS.iter().any(|no| plain.contains(no)) {
         return false;
     }
-    if plain.contains("up for adoption") {
+    // Not the cat "up for adoption in San Francisco".
+    if let Some((_, after)) = plain.split_once("up for adoption")
+        && !after.trim_start().starts_with(char::is_alphanumeric)
+    {
         return true;
     }
     let is_maintainer = |word: &str| {
@@ -336,16 +339,20 @@ fn tidy(block: &str) -> String {
         .map(|line| line.trim_start_matches(['#', '>', ' ', '*', '-']))
         .collect::<Vec<_>>()
         .join(" ");
-    let text = without_links(&without_tags(&text.replace(['*', '`'], "")));
-    let words = text.split_whitespace().filter(|word| !is_mark(word));
-    let words = words.map(|word| word.trim_matches('_'));
-    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    let text = text.replace(['*', '`'], "").replace("&nbsp;", " ");
+    let text = without_links(&without_tags(&text));
+    let words = text
+        .split_whitespace()
+        .map(|word| word.trim_matches(['_', '~']));
+    let words: Vec<&str> = words
+        .filter(|word| !word.is_empty() && !is_mark(word))
+        .collect();
     words.join(" ")
 }
 
 /// `:warning:`, `[!NOTE]`, or a line drawn with letters.
 fn is_mark(word: &str) -> bool {
-    let is_rule = word.len() >= 3 && word.chars().all(|c| "=-|".contains(c));
+    let is_rule = word.len() >= 3 && word.chars().all(|c| "=-|#".contains(c));
     if is_rule || word == "|" {
         return true;
     }
@@ -379,34 +386,30 @@ fn without_tags(text: &str) -> String {
 
 /// `[text](address)` becomes `text`, and `![picture](address)` nothing.
 fn without_links(text: &str) -> String {
+    // Pictures first: badges are pictures inside a link.
+    let text = replace_brackets(text, "![", |_| String::new());
+    replace_brackets(&text, "[", str::to_string)
+}
+
+fn replace_brackets(text: &str, start: &str, with: impl Fn(&str) -> String) -> String {
     let mut out = String::new();
     let mut rest = text;
-    while let Some(at) = rest.find('[') {
+    while let Some(at) = rest.find(start) {
         let (before, link) = rest.split_at(at);
-        let end = link.find("](").and_then(|middle| {
-            let close = link[middle..].find(')')?;
-            Some((middle, middle + close + 1))
+        out.push_str(before);
+        let inside = &link[start.len()..];
+        // The next bracket has to be the one that closes this one.
+        let end = inside.find(['[', ']']).and_then(|middle| {
+            let address = inside[middle..].strip_prefix("](")?;
+            Some((middle, middle + 2 + address.find(')')? + 1))
         });
-        let Some((middle, end)) = end else {
-            break;
-        };
-        // A bracket further on belongs to another link.
-        if let Some(inner) = link[1..middle].rfind('[') {
-            out.push_str(before);
-            out.push_str(&link[..=inner]);
-            rest = &link[inner + 1..];
-            continue;
-        }
-        let is_picture = before.ends_with('!');
-        out.push_str(if is_picture {
-            &before[..at - 1]
+        if let Some((middle, end)) = end {
+            out += &with(&inside[..middle]);
+            rest = &inside[end..];
         } else {
-            before
-        });
-        if !is_picture {
-            out.push_str(&link[1..middle]);
+            out.push_str(start);
+            rest = inside;
         }
-        rest = &link[end..];
     }
     out + rest
 }
@@ -496,6 +499,7 @@ As of v0.9, gfx-hal is now in maintenance mode. It was                    mainly
             "Looking for a fast way to write to the people who are the maintainer",
             "You need a maintainer to approve this",
             "New maintainer found, thanks",
+            "Script to find the fattest cat up for adoption in San Francisco",
             "Maintainer decisions needed: 4 items from PR queue triage",
             "Task: decide how src/history reaches layer 1 (needs a maintainer call)",
             "Forge review of #11655 needs a maintainer",
@@ -533,6 +537,7 @@ As of v0.9, gfx-hal is now in maintenance mode. It was                    mainly
                 "Maintainers Wanted now",
             ),
             ("> [!WARNING]\n> SVGEdit is looking", "SVGEdit is looking"),
+            ("### _:warning: Help_ us ###", "Help us"),
             ("a < b and 10:30: ok", "a < b and 10:30: ok"),
             ("<a href=\"x\">Help</a> us", "Help us"),
         ] {
@@ -544,6 +549,11 @@ As of v0.9, gfx-hal is now in maintenance mode. It was                    mainly
     fn links_become_their_text() {
         assert_eq!(without_links("a [b](c) ![d](e) [f] g"), "a b  [f] g");
         assert_eq!(without_links("[x] see [b](c)"), "[x] see b");
+        assert_eq!(
+            without_links("x [![CI](https://a/b.svg)](https://c) y"),
+            "x  y"
+        );
+        assert_eq!(without_links("[![CI]()](c) [d [e](f)"), " [d e");
         assert_eq!(without_links("[unfinished](x"), "[unfinished](x");
     }
 

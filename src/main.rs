@@ -177,8 +177,16 @@ struct Wanted {
     #[arg(long, value_name = "N", default_value_t = 2,
           value_parser = clap::value_parser!(u32).range(1..=20))]
     years: u32,
-    #[command(flatten)]
-    page: Page,
+    /// Leave out the first N, as the end of the last list says
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    skip: u32,
+    /// How many to show
+    #[arg(long, value_name = "N", default_value_t = 16,
+          value_parser = clap::value_parser!(u32).range(1..=500))]
+    limit: u32,
+    /// What comes first
+    #[arg(long, value_enum, default_value = "stars")]
+    sort: Sort,
     #[command(flatten)]
     output: Output,
 }
@@ -193,9 +201,9 @@ struct Page {
     #[arg(long, value_name = "N", default_value_t = 16,
           value_parser = clap::value_parser!(u32).range(1..=100))]
     limit: u32,
-    /// What comes first (wanted: stars, find: wanted)
-    #[arg(long, value_enum)]
-    sort: Option<Sort>,
+    /// What comes first
+    #[arg(long, value_enum, default_value_t)]
+    sort: Sort,
 }
 
 #[derive(Args)]
@@ -311,11 +319,10 @@ fn run(engine: &Engine, command: Command) -> Shown {
                     day: years_before(engine.today(), options.years),
                     ..Filter::default()
                 },
-                skip: options.page.skip as usize,
-                limit: options.page.limit as usize,
+                skip: options.skip as usize,
+                limit: options.limit as usize,
             };
-            let sort = options.page.sort.unwrap_or(request.usual_sort());
-            list(engine, &request, sort, &options.output)
+            list(engine, &request, options.sort, &options.output)
         }
         Command::Find(options) => find(engine, &options),
         Command::Search(options) => {
@@ -406,8 +413,7 @@ fn find(engine: &Engine, options: &Find) -> Shown {
         skip,
         limit: options.page.limit as usize,
     };
-    let sort = options.page.sort.unwrap_or(request.usual_sort());
-    list(engine, &request, sort, &options.output)
+    list(engine, &request, options.page.sort, &options.output)
 }
 
 fn check(engine: &Engine, repos: Vec<Name>, output: &Output) -> Shown {

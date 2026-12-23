@@ -24,11 +24,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir list
-          ./target/release/revivable wanted --limit 100 --table > first.md
-          ./target/release/revivable wanted --limit 100 --skip 100 --table > second.md
-          count=$(cat first.md second.md | grep -c '^| \[')
+          ./target/release/revivable wanted --limit 500 --table > table.md
+          count=$(grep -c '^| \[' table.md)
           # Better last week's list than a broken one.
-          [ "$count" -ge 30 ] || { echo "only $count projects, which looks wrong"; exit 1; }
+          [ "$count" -ge 100 ] || { echo "only $count projects, which looks wrong"; exit 1; }
           {
             echo "# Open-source projects looking for a maintainer"
             echo
@@ -36,8 +35,7 @@ jobs:
             echo
             echo "Read the request first: some are for a part of the work, and some places may be taken. For everything about one project, including who else is working on it: \`revivable check OWNER/NAME\`."
             echo
-            cat first.md
-            tail -n +3 second.md
+            cat table.md
             echo
             echo "Not on the list? Open an issue titled \"Looking for a maintainer\" in your own repository, or say so near the top of its README. To leave it, close the issue or change the README."
           } > list/README.md

@@ -10,7 +10,9 @@ use revivable::github::token;
 use revivable::kinds::{self, KINDS, Kind};
 use revivable::mcp;
 use revivable::name::Name;
+use revivable::registry::Http;
 use revivable::report::{self, Item};
+use revivable::saved::Place;
 use revivable::view;
 use serde_json::{Value, json};
 use std::io::{IsTerminal, Write};
@@ -173,10 +175,9 @@ struct Wanted {
     /// Fewest stars
     #[arg(long, value_name = "N", default_value_t = 100)]
     min_stars: u64,
-    /// How far back an open request may be
-    #[arg(long, value_name = "N", default_value_t = 2,
-          value_parser = clap::value_parser!(u32).range(1..=20))]
-    years: u32,
+    /// How far back an open request may be (2)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=20))]
+    years: Option<u32>,
     /// Leave out the first N, as the end of the last list says
     #[arg(long, value_name = "N", default_value_t = 0)]
     skip: u32,
@@ -187,6 +188,10 @@ struct Wanted {
     /// What comes first
     #[arg(long, value_enum, default_value = "stars")]
     sort: Sort,
+    /// Read the list made every Monday instead of asking GitHub: quick, and
+    /// needs no login. Or read a FILE written with --json
+    #[arg(long, value_name = "FILE", num_args = 0..=1)]
+    saved: Option<Option<PathBuf>>,
     #[command(flatten)]
     output: Output,
 }
@@ -267,12 +272,16 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let has_screen = std::io::stdout().is_terminal();
     view::use_rich_signs(has_screen && !cli.ascii && shows_rich_signs());
-    let engine = || token().map(|token| Engine::new(token, !cli.github_only));
+    let engine = || {
+        token().map_or_else(Engine::without_login, |token| {
+            Engine::new(token, !cli.github_only)
+        })
+    };
     let result = match cli.command {
-        Some(command) => engine().and_then(|engine| run(&engine, command)),
+        Some(command) => run(engine(), command),
         // Scripts and pipes get the help.
         None if std::io::stdin().is_terminal() && has_screen => {
-            engine().and_then(|engine| app::run(engine).map(|()| (String::new(), 0)))
+            app::run(engine()).map(|()| (String::new(), 0))
         }
         None => {
             let help = Cli::command().render_help();
@@ -309,14 +318,24 @@ fn shows_rich_signs() -> bool {
 
 type Shown = Result<(String, u8), String>;
 
-fn run(engine: &Engine, command: Command) -> Shown {
+fn run(engine: Engine, command: Command) -> Shown {
+    let engine = match &command {
+        Command::Wanted(Wanted {
+            saved: Some(file), ..
+        }) => {
+            let public = || Place::Public(Box::new(Http::default()));
+            engine.with_saved(file.clone().map_or_else(public, Place::File))
+        }
+        _ => engine,
+    };
+    let engine = &engine;
     match command {
         Command::Wanted(options) => {
             let request = Request::Wanted {
                 filter: Filter {
                     language: options.language,
                     min_stars: options.min_stars,
-                    day: years_before(engine.today(), options.years),
+                    day: engine.asked_since(options.years),
                     ..Filter::default()
                 },
                 skip: options.skip as usize,

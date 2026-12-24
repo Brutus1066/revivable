@@ -3,12 +3,13 @@
 
 use crate::collect::{self, Filter, at_once};
 use crate::date::{today, years_before};
-use crate::github::{Api, Graph};
+use crate::github::{Api, Graph, HOW_TO_LOG_IN, NoLogin};
 use crate::kinds::Kind;
 use crate::manifest::{self, Need};
 use crate::name::Name;
 use crate::registry::{self, Http, Usage, Web};
 use crate::report::Item;
+use crate::saved::Place;
 use crate::verdict::{Ask, Evidence, Verdict, decide};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
@@ -94,6 +95,9 @@ pub struct Engine {
     graph: Box<dyn Graph + Send>,
     /// Without it, no package registry is asked.
     web: Option<Box<dyn Web + Send>>,
+    /// The ready-made list that `wanted` reads instead of asking GitHub.
+    saved: Option<Place>,
+    is_logged_in: bool,
     today: String,
 }
 
@@ -151,7 +155,42 @@ impl Engine {
         web: Option<Box<dyn Web + Send>>,
         today: String,
     ) -> Self {
-        Self { graph, web, today }
+        Self {
+            graph,
+            web,
+            saved: None,
+            is_logged_in: true,
+            today,
+        }
+    }
+
+    /// Knows only the list that is made every Monday.
+    pub fn without_login() -> Self {
+        Self {
+            is_logged_in: false,
+            ..Self::with(Box::new(NoLogin), None, today())
+        }
+        .with_saved(Place::Public(Box::new(Http::default())))
+    }
+
+    pub fn with_saved(self, place: Place) -> Self {
+        Self {
+            saved: Some(place),
+            ..self
+        }
+    }
+
+    /// The oldest day of an issue for `wanted`. The weekly list has its own
+    /// limit, so there it only counts when someone names one.
+    pub fn asked_since(&self, years: Option<u32>) -> String {
+        match (years, &self.saved) {
+            (None, Some(_)) => String::new(),
+            _ => years_before(&self.today, years.unwrap_or(2)),
+        }
+    }
+
+    pub fn is_logged_in(&self) -> bool {
+        self.is_logged_in
     }
 
     pub fn today(&self) -> &str {
@@ -160,6 +199,26 @@ impl Engine {
 
     /// `on` hears of every project as soon as it is known, from any thread.
     pub fn run(&self, request: &Request, sort: Sort, on: Listener) -> Result<Outcome, String> {
+        if let (
+            Some(place),
+            Request::Wanted {
+                filter,
+                skip,
+                limit,
+            },
+        ) = (&self.saved, request)
+        {
+            let mut outcome = listed(place, filter, *skip, *limit, sort)?;
+            if !self.is_logged_in {
+                let hint = "Log in with gh auth login to ask GitHub itself, and for all the rest.";
+                outcome.notes.push(hint.into());
+            }
+            return Ok(outcome);
+        }
+        if !self.is_logged_in {
+            // Before a long look at the registries that would lead nowhere.
+            return Err(HOW_TO_LOG_IN.into());
+        }
         let mut outcome = match request {
             Request::Find {
                 kinds,
@@ -352,7 +411,7 @@ impl Engine {
         Ok(Outcome {
             items,
             notes,
-            more: json!({ "asking_in_issues": in_issues }),
+            more: json!({ "asking_in_issues": in_issues, "made": self.today }),
             next,
             ..Outcome::default()
         })
@@ -495,6 +554,37 @@ fn needs_attention(item: &Item) -> bool {
             .usage
             .as_ref()
             .is_some_and(|u| u.deprecated.is_some())
+}
+
+/// `wanted` from a list that was made earlier.
+fn listed(
+    place: &Place,
+    filter: &Filter,
+    skip: usize,
+    limit: usize,
+    sort: Sort,
+) -> Result<Outcome, String> {
+    let mut list = place.read()?;
+    let languages = list.languages();
+    list.keep(filter);
+    let total = list.items.len();
+    arrange(&mut list.items, sort);
+    let items: Vec<Item> = list.items.into_iter().skip(skip).take(limit).collect();
+    let end = skip.saturating_add(items.len());
+    let mut notes = vec![format!(
+        "From the list of {}. It has {total} of these.",
+        list.made
+    )];
+    if total == 0 && filter.language.is_some() {
+        notes.push(format!("Its languages: {}.", languages.join(", ")));
+    }
+    Ok(Outcome {
+        items,
+        notes,
+        more: json!({ "made": list.made, "total": total }),
+        next: (end < total).then_some(end),
+        ..Outcome::default()
+    })
 }
 
 pub fn arrange(items: &mut [Item], sort: Sort) {

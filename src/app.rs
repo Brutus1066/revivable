@@ -325,7 +325,10 @@ impl App {
             command += &format!(" --skip {skip}");
         }
         let request = Request::Wanted {
-            filter: self.filter(100, 2),
+            filter: Filter {
+                day: self.engine.asked_since(None),
+                ..self.filter(100, 2)
+            },
             skip,
             limit: PAGE,
         };
@@ -821,6 +824,15 @@ impl App {
             self.span(Role::Accent, command),
         ]));
         lines.push(Line::default());
+        if !self.engine.is_logged_in() {
+            let text = if CHOICES[self.choice].0 == Choice::Wanted {
+                "Without a GitHub login this shows the list made every Monday."
+            } else {
+                "This needs a GitHub login. Run gh auth login once, then start revivable again."
+            };
+            lines.push(Line::from(self.span(Role::Warn, text)));
+            lines.push(Line::default());
+        }
         lines.push(Line::from(self.span(
             Role::Quiet,
             "Every command also takes --json and --markdown. revivable only reads: it never posts, \

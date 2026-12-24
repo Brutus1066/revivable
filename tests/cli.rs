@@ -44,10 +44,8 @@ fn says_how_to_log_in() {
         &["check", "a/b"][..],
         &["search"],
         &["find", "osint"],
-        &["wanted"],
         &["stars"],
         &["deps"],
-        &["mcp"],
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2));
@@ -55,4 +53,19 @@ fn says_how_to_log_in() {
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains("gh auth login"), "{error}");
     }
+}
+
+#[test]
+fn a_list_from_a_file_needs_no_login() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("list.json");
+    let path = file.to_str().unwrap();
+    let missing = run(&["wanted", "--saved", path]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("list.json"));
+    std::fs::write(&file, r#"{"made":"2026-12-21","projects":[]}"#).unwrap();
+    let empty = run(&["wanted", "--saved", path]);
+    assert_eq!(empty.status.code(), Some(0));
+    let text = String::from_utf8(empty.stdout).unwrap();
+    assert!(text.contains("From the list of 2026-12-21"), "{text}");
 }

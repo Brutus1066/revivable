@@ -22,6 +22,19 @@ pub trait Graph: Sync {
     fn ask(&self, query: &str) -> Result<Answer, String>;
 }
 
+pub const HOW_TO_LOG_IN: &str = "this needs a GitHub login: run gh auth login \
+    (https://cli.github.com), or set GH_TOKEN to a token; one without any permissions is enough. \
+    Without one, revivable wanted shows the list made every Monday";
+
+/// Stands in for GitHub when there is no login.
+pub struct NoLogin;
+
+impl Graph for NoLogin {
+    fn ask(&self, _: &str) -> Result<Answer, String> {
+        Err(HOW_TO_LOG_IN.into())
+    }
+}
+
 pub struct Api {
     agent: ureq::Agent,
     token: String,
@@ -187,17 +200,13 @@ pub fn read(status: u16, body: &[u8]) -> Result<Answer, String> {
 }
 
 /// From GH_TOKEN, GITHUB_TOKEN, or a logged-in `gh`.
-pub fn token() -> Result<String, String> {
+pub fn token() -> Option<String> {
     let from_env = ["GH_TOKEN", "GITHUB_TOKEN"]
         .iter()
         .filter_map(|name| std::env::var(name).ok())
         .map(|token| token.trim().to_string())
         .find(|token| !token.is_empty());
-    from_env.or_else(from_gh).ok_or_else(|| {
-        "this needs a GitHub login: run gh auth login (https://cli.github.com), or set GH_TOKEN \
-         to a token; one without any permissions is enough"
-            .into()
-    })
+    from_env.or_else(from_gh)
 }
 
 fn from_gh() -> Option<String> {

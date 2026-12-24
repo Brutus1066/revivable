@@ -240,6 +240,7 @@ pub fn asks(sentence: &str) -> bool {
 
 /// The sentence near the top of a text in which it asks for a maintainer.
 pub fn find_ask(text: &str) -> Option<String> {
+    let mut in_picture = None;
     for block in blocks(text).iter().take(BLOCKS) {
         let plain = simplify(block);
         if !asks(block) || ABOUT_OTHERS.iter().any(|word| plain.contains(word)) {
@@ -247,14 +248,52 @@ pub fn find_ask(text: &str) -> Option<String> {
         }
         // A heading that asks says it best.
         let first = block.lines().next().unwrap_or("");
-        if first.starts_with('#') && asks(first) {
-            return Some(shorten(tidy(first).trim_end_matches(':'), 160));
+        let first = if first.starts_with('#') {
+            tidy(first)
+        } else {
+            String::new()
+        };
+        if asks(&first) {
+            return Some(shorten(first.trim_end_matches(':'), 160));
         }
         let text = tidy(block);
         let sentence = sentences(&text).into_iter().find(|sentence| asks(sentence));
-        return Some(shorten(sentence.unwrap_or(&text), 160));
+        if let Some(sentence) = sentence.or_else(|| asks(&text).then_some(&text)) {
+            return Some(shorten(&from_the_request(sentence), 160));
+        }
+        // A badge. Further down there may be a sentence that says more.
+        let mut names = block
+            .split("![")
+            .skip(1)
+            .filter_map(|p| p.split(']').next());
+        in_picture = in_picture.or_else(|| names.find(|name| asks(name)).map(tidy));
     }
-    None
+    in_picture
+}
+
+/// Lists show about this many letters of a quote.
+const SEEN: usize = 100;
+
+/// Leaves out the start of a sentence that would hide the request behind it.
+fn from_the_request(sentence: &str) -> String {
+    let shows_it = |text: &str| asks(&shorten(text, SEEN));
+    if shows_it(sentence) {
+        return sentence.into();
+    }
+    let after = |marks: &[&str]| {
+        let mut starts: Vec<usize> = marks
+            .iter()
+            .flat_map(|mark| sentence.match_indices(mark))
+            .map(|(at, mark)| at + mark.len())
+            .collect();
+        starts.sort_unstable();
+        starts.into_iter().find(|at| shows_it(&sentence[*at..]))
+    };
+    // Where a new thought begins, or else at any word.
+    match after(&["; ", ": ", " (", " - ", ", "]).or_else(|| after(&[" "])) {
+        Some(at) => format!("...{}", &sentence[at..]),
+        None => sentence.into(),
+    }
 }
 
 /// Ends only before a space, not inside an address.
@@ -278,7 +317,7 @@ fn blocks(readme: &str) -> Vec<String> {
     let mut current = String::new();
     let mut is_code = false;
     let mut only_heading = false;
-    for line in readme.lines().take(400) {
+    for line in without_comments(readme).lines().take(400) {
         let line = line.trim();
         if line.starts_with("```") || line.starts_with("~~~") {
             is_code = !is_code;
@@ -339,7 +378,11 @@ fn tidy(block: &str) -> String {
         .map(|line| line.trim_start_matches(['#', '>', ' ', '*', '-']))
         .collect::<Vec<_>>()
         .join(" ");
-    let text = text.replace(['*', '`'], "").replace("&nbsp;", " ");
+    let text = text
+        .replace(['*', '`'], "")
+        .replace("&nbsp;", " ")
+        .replace("&mdash;", "\u{2014}")
+        .replace("&amp;", "&");
     let text = without_links(&without_tags(&text));
     let words = text
         .split_whitespace()
@@ -360,6 +403,20 @@ fn is_mark(word: &str) -> bool {
     let name = inside(":", ":").or_else(|| inside("[!", "]"));
     let is_ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     name.is_some_and(|name| !name.is_empty() && name.chars().all(is_ok))
+}
+
+/// Nobody sees `<!-- this -->` on GitHub.
+fn without_comments(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        let Some((_, after)) = comment.split_once("-->") else {
+            break;
+        };
+        out.push_str(before);
+        rest = after;
+    }
+    out + rest
 }
 
 /// HTML tags become a space; `a < b` stays.
@@ -400,8 +457,13 @@ fn replace_brackets(text: &str, start: &str, with: impl Fn(&str) -> String) -> S
         let inside = &link[start.len()..];
         // The next bracket has to be the one that closes this one.
         let end = inside.find(['[', ']']).and_then(|middle| {
-            let address = inside[middle..].strip_prefix("](")?;
-            Some((middle, middle + 2 + address.find(')')? + 1))
+            let after = &inside[middle..];
+            let (address, close) = match after.strip_prefix("](") {
+                Some(address) => (address, ')'),
+                // The address stands elsewhere: [text][name].
+                None => (after.strip_prefix("][")?, ']'),
+            };
+            Some((middle, middle + 2 + address.find(close)? + 1))
         });
         if let Some((middle, end)) = end {
             out += &with(&inside[..middle]);
@@ -529,6 +591,44 @@ As of v0.9, gfx-hal is now in maintenance mode. It was                    mainly
         assert_eq!(find_ask("```\nlooking for a maintainer\n```"), None);
     }
 
+    /// From READMEs that the weekly list quoted badly.
+    #[test]
+    fn a_quote_shows_the_request() {
+        let badge = "[![Maintainers Wanted](https://img.shields.io/x.svg)](https://a.b)";
+        for (readme, quote) in [
+            (
+                format!("# x\n\n{badge}\n\nA tool.\n\n## Looking for maintainers\n\nHi."),
+                "Looking for maintainers",
+            ),
+            (format!("# x\n{badge}\n\nA tool."), "Maintainers Wanted"),
+            (
+                "There is older zellij integration code in the repo, but it is not stable enough to \
+                 document as supported; we are looking for maintainers who want to help."
+                    .into(),
+                "...but it is not stable enough to document as supported; we are looking for \
+                 maintainers who want to help.",
+            ),
+            (
+                "These sources are supported on an as-is basis as I'm currently not running any of \
+                 them (they are basically looking for a maintainer, please get in touch)."
+                    .into(),
+                "...they are basically looking for a maintainer, please get in touch).",
+            ),
+            (
+                "We are starting to change directions with our approach to security automation at \
+                 this company and are looking for a maintainer"
+                    .into(),
+                "...directions with our approach to security automation at this company \
+                 and are looking for a maintainer",
+            ),
+        ] {
+            assert_eq!(find_ask(&readme).as_deref(), Some(quote));
+        }
+        let hidden = "# x\n\n<!-- We are looking\nfor a maintainer -->\n\nA tool.";
+        assert_eq!(find_ask(hidden), None);
+        assert_eq!(without_comments("a <!-- b"), "a <!-- b");
+    }
+
     #[test]
     fn quotes_are_plain_text() {
         for (text, plain) in [
@@ -549,6 +649,8 @@ As of v0.9, gfx-hal is now in maintenance mode. It was                    mainly
     fn links_become_their_text() {
         assert_eq!(without_links("a [b](c) ![d](e) [f] g"), "a b  [f] g");
         assert_eq!(without_links("[x] see [b](c)"), "[x] see b");
+        assert_eq!(without_links("the [b][c] ticket"), "the b ticket");
+        assert_eq!(without_links("![d][e] a[1][2"), " a[1][2");
         assert_eq!(
             without_links("x [![CI](https://a/b.svg)](https://c) y"),
             "x  y"

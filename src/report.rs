@@ -160,7 +160,7 @@ impl Item {
         json!({
             "name": self.name(),
             "url": self.url(),
-            "verdict": label(self.decision.verdict).to_lowercase().replace(' ', "_"),
+            "verdict": verdict_id(self.decision.verdict),
             "reason": self.decision.reason,
             "description": project.description,
             "found_under": self.tag,
@@ -219,6 +219,7 @@ impl Item {
             })),
             "created": project.created,
             "contributors": project.people,
+            "fully_read": self.evidence.problem.is_none(),
         })
     }
 
@@ -360,6 +361,37 @@ pub fn label(verdict: Verdict) -> &'static str {
         Verdict::StillActive => "Still active",
         Verdict::Unclear => "Unclear",
     }
+}
+
+fn verdict_id(verdict: Verdict) -> String {
+    label(verdict).to_lowercase().replace(' ', "_")
+}
+
+/// The verdict with this name in the JSON.
+pub fn verdict_of(id: &str) -> Option<Verdict> {
+    [
+        Verdict::OwnerAsks,
+        Verdict::WorthALook,
+        Verdict::NoClearLicence,
+        Verdict::MovedOn,
+        Verdict::StillActive,
+        Verdict::Unclear,
+    ]
+    .into_iter()
+    .find(|verdict| verdict_id(*verdict) == id)
+}
+
+/// The tie with this name in the JSON.
+pub fn tie_of(id: &str, ahead: Option<u64>) -> Option<Tie> {
+    [
+        Tie::ReadmePoints,
+        Tie::Original,
+        Tie::SameHistory,
+        Tie::Fork { ahead },
+        Tie::NamesIt,
+    ]
+    .into_iter()
+    .find(|tie| tie_id(*tie) == id)
 }
 
 fn tie_id(tie: Tie) -> &'static str {

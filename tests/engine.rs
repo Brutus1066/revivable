@@ -5,6 +5,7 @@ use revivable::engine::{Engine, Request, Sort};
 use revivable::github::{Answer, Graph};
 use revivable::mcp;
 use revivable::registry::Web;
+use revivable::saved::{PUBLIC, Place};
 use revivable::verdict::Verdict;
 use serde_json::{Value, json};
 
@@ -203,4 +204,64 @@ fn an_ai_tool_can_ask() {
     assert_eq!(answers[4]["result"]["isError"], true);
     assert_eq!(answers[5]["result"]["isError"], true);
     assert_eq!(answers[6]["error"]["code"], -32601);
+}
+
+/// The public list, as the weekly job would have made it from the answers above.
+struct Published(Value);
+
+impl Web for Published {
+    fn get(&self, url: &str) -> Result<Option<Value>, String> {
+        assert_eq!(url, PUBLIC);
+        Ok(Some(self.0.clone()))
+    }
+}
+
+#[test]
+fn the_weekly_list_says_the_same_as_github() {
+    let request = |language: Option<&str>, skip, limit| Request::Wanted {
+        filter: Filter {
+            language: language.map(str::to_string),
+            min_stars: 100,
+            day: "2024-12-23".into(),
+            ..Filter::default()
+        },
+        skip,
+        limit,
+    };
+    let live = engine()
+        .run(&request(None, 0, 10), Sort::Stars, &|_| {})
+        .unwrap();
+    let mut json = live.more.clone();
+    json["projects"] = live.items.iter().map(|item| item.json()).collect();
+    let published = || Box::new(Published(json.clone()));
+    let away = engine().with_saved(Place::Public(published()));
+    let saved = away
+        .run(&request(None, 0, 10), Sort::Stars, &|_| {})
+        .unwrap();
+    let table = revivable::report::table;
+    assert_eq!(table(&saved.items), table(&live.items));
+    assert_eq!(saved.next, None);
+
+    let first = away
+        .run(&request(None, 0, 1), Sort::Stars, &|_| {})
+        .unwrap();
+    assert_eq!((first.items.len(), first.next), (1, Some(1)));
+    let last = away
+        .run(&request(None, 1, 1), Sort::Stars, &|_| {})
+        .unwrap();
+    assert_eq!((last.items.len(), last.next), (1, None));
+    let none = away
+        .run(&request(Some("cobol"), 0, 9), Sort::Stars, &|_| {})
+        .unwrap();
+    assert!(none.items.is_empty() && none.notes[1].starts_with("Its languages"));
+}
+
+#[test]
+fn without_a_login_the_rest_says_what_to_do() {
+    let request = Request::Deps {
+        folder: "/does/not/matter".into(),
+        limit: 1,
+    };
+    let error = Engine::without_login().run(&request, Sort::Wanted, &|_| {});
+    assert!(error.err().unwrap().contains("gh auth login"));
 }

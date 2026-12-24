@@ -141,7 +141,10 @@ fn call(engine: &Engine, tool: &str, given: &Value) -> Result<String, String> {
         "check" => return Ok(one()?.json().to_string()),
         "brief" => return Ok(brief(&one()?)),
         "wanted" => Request::Wanted {
-            filter: filter(100, 2),
+            filter: Filter {
+                day: engine.asked_since(None),
+                ..filter(100, 2)
+            },
             skip: 0,
             limit,
         },

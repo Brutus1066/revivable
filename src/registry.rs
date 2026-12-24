@@ -21,6 +21,18 @@ pub enum Registry {
 }
 
 impl Registry {
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Npm,
+            Self::Crates,
+            Self::PyPi,
+            Self::Packagist,
+            Self::RubyGems,
+        ]
+        .into_iter()
+        .find(|registry| registry.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Npm => "npm",

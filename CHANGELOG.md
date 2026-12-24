@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.0 - 2026-12-24
+
+- New: `revivable wanted` works without a GitHub login. It reads the list that is made every Monday, with the same filters and the same details. The full-screen view does too, and says which entries need a login.
+- New: `wanted --saved` reads that list when you are logged in, which takes a second instead of minutes for long lists. `--saved FILE` reads one you made with `--json`.
+- New: the [weekly list](https://github.com/Brutus1066/revivable/blob/wanted/README.md) is sorted by language and shows what is new this week. It is also there [as JSON](https://raw.githubusercontent.com/Brutus1066/revivable/wanted/wanted.json), and as a [page you can search](https://kindware.dev/wanted/).
+- Fixed: some requests were quoted without the request itself, because it stood behind a badge or at the end of a long sentence. Requests in hidden HTML comments no longer count.
+- JSON has new fields: `fully_read` for each project, and `made`, the day of the list, for `wanted`. None were removed or renamed.
+
 ## 2.0.0 - 2026-12-23
 
 - New: `wanted` finds projects whose owner is asking for a maintainer, in an open issue, the README or the description, and shows the exact words. A [public list](https://github.com/Brutus1066/revivable/blob/wanted/README.md) is made from it every week.

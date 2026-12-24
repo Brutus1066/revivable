@@ -23,22 +23,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir list
-          ./target/release/revivable wanted --limit 500 --table > table.md
-          count=$(grep -c '^| \[' table.md)
-          # Better last week's list than a broken one.
-          [ "$count" -ge 100 ] || { echo "only $count projects, which looks wrong"; exit 1; }
-          {
-            echo "# Open-source projects looking for a maintainer"
-            echo
-            echo "$count projects with 100 or more stars whose owner asks for help in an open issue, the README or the description. Made on $(date -u +%F) by [revivable](https://github.com/$GITHUB_REPOSITORY), and again every Monday."
-            echo
-            echo "Read the request first: some are for a part of the work, and some places may be taken. For everything about one project, including who else is working on it: \`revivable check OWNER/NAME\`."
-            echo
-            cat table.md
-            echo
-            echo "Not on the list? Open an issue titled \"Looking for a maintainer\" in your own repository, or say so near the top of its README. To leave it, close the issue or change the README."
-          } > list/README.md
+          # Last time's, to know what is new.
+          git fetch --depth 1 origin wanted
+          git show FETCH_HEAD:seen.json > seen.json || rm seen.json
+          ./target/release/revivable wanted --limit 500 --json > raw.json
+          python3 -B scripts/wanted_page.py ./target/release/revivable raw.json seen.json list
           cat list/README.md >> "$GITHUB_STEP_SUMMARY"
       - name: Publish
         env:
@@ -48,7 +37,7 @@ jobs:
           git init -q -b wanted
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md
+          git add README.md wanted.json seen.json
           git commit -q -m "Projects looking for a maintainer, $(date -u +%F)"
           git -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
             push -q --force "https://github.com/$GITHUB_REPOSITORY.git" wanted

@@ -14,5 +14,6 @@ pub mod name;
 pub mod notice;
 pub mod registry;
 pub mod report;
+pub mod saved;
 pub mod verdict;
 pub mod view;

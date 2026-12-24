@@ -14,7 +14,7 @@ Found on 23 December 2026, with the owner's own words:
 | [burnash/gspread](https://github.com/burnash/gspread) | 7,506 | "Maintainer needed" (33.5 million downloads a month) |
 | [DATA-DOG/go-sqlmock](https://github.com/DATA-DOG/go-sqlmock) | 6,575 | "Looking for maintainers" |
 
-**[See the whole list](https://github.com/Brutus1066/revivable/blob/wanted/README.md)** of almost 300 projects, made again every Monday.
+**The whole list of almost 300 projects, made again every Monday: [search it in your browser](https://kindware.dev/wanted/), [read it on GitHub](https://github.com/Brutus1066/revivable/blob/wanted/README.md) by language, or type `revivable wanted`.** None of them needs a login.
 
 ## Install
 
@@ -38,7 +38,7 @@ Or download a file from [Releases](https://github.com/Brutus1066/revivable/relea
 cargo install revivable --locked
 ```
 
-GitHub's search needs a login. If you use [`gh`](https://cli.github.com), run `gh auth login` once. Otherwise set `GH_TOKEN` to a token; one without any permissions is enough.
+Try it: `revivable wanted --language python` works right away, from the weekly list. Everything else asks GitHub's search, which needs a login. If you use [`gh`](https://cli.github.com), run `gh auth login` once. Otherwise set `GH_TOKEN` to a token; one without any permissions is enough.
 
 ## Start here
 
@@ -100,7 +100,7 @@ Other tools want the command `revivable` with the argument `mcp`. It offers `wan
 
 ## In scripts and automatic checks
 
-`--json` gives everything, `--markdown` a report, `--table` a short table for a README.
+`--json` gives everything, `--markdown` a report, `--table` a short table for a README. The weekly list is there [as JSON](https://raw.githubusercontent.com/Brutus1066/revivable/wanted/wanted.json) too, with the day each project was first on it.
 
 `revivable deps --strict` exits with 1 when a direct dependency needs a look, and with 2 when some could not be checked. It reads package.json, Cargo.toml, pyproject.toml, requirements.txt, composer.json, Gemfile and go.mod. Quiet can also mean finished, so treat it as a reminder, not an alarm.
 
@@ -136,6 +136,7 @@ Otherwise every answer exits with 0, and errors with 2.
 | `--topic NAME` | `search`: a GitHub topic, such as `cli` |
 | `--raw "QUERY"` | `search`: [GitHub's own search language](https://docs.github.com/en/search-github/searching-on-github/searching-for-repositories) |
 | `--years N` | `wanted`: how old an open request may be (2) |
+| `--saved [FILE]` | `wanted`: read the weekly list, or a file made with `--json`, instead of asking GitHub |
 | `--github-only` | Do not ask the package registries |
 | `--ascii` | Plain letters instead of stars and bars |
 
@@ -175,7 +176,7 @@ Enough stars means 10, or one for every 1000 stars of the project if that is mor
 
 ## What leaves your computer
 
-Requests to GitHub, with your token, and requests to the package registries (npm, crates.io, PyPI and pypistats.org, Packagist, RubyGems), which only see package names and never your token. `--github-only` leaves the registries out. `deps` sends the names of your direct dependencies, so do not use it on a folder whose dependencies are secret.
+Requests to GitHub, with your token (the weekly list is fetched without it), and requests to the package registries (npm, crates.io, PyPI and pypistats.org, Packagist, RubyGems), which only see package names and never your token. `--github-only` leaves the registries out. `deps` sends the names of your direct dependencies, so do not use it on a folder whose dependencies are secret.
 
 It changes nothing anywhere: it never posts, forks or stars. Private repositories are left out.
 

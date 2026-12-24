@@ -4,6 +4,7 @@ use revivable::collect::Filter;
 use revivable::engine::{Engine, Request, Sort};
 use revivable::github::{Answer, Graph};
 use revivable::mcp;
+use revivable::name::Name;
 use revivable::registry::Web;
 use revivable::saved::{PUBLIC, Place};
 use revivable::verdict::Verdict;
@@ -52,6 +53,18 @@ impl Graph for GitHub {
                     "primaryLanguage": { "name": "Rust" } })
             };
             data["projects"]["nodes"] = json!([repo("ann/asks"), repo("bob/words")]);
+        } else if query.contains("a0: search(") {
+            if query.contains("repo:joe/alive ") {
+                let issue = |number: u64, day: &str, association: &str, title: &str| {
+                    json!({ "number": number, "title": title, "state": "OPEN",
+                        "createdAt": format!("{day}T00:00:00Z"), "authorAssociation": association })
+                };
+                data["a0"]["nodes"] = json!([
+                    issue(3, "2026-12-02", "NONE", "Looking for a maintainer"),
+                    issue(2, "2026-11-09", "OWNER", "Looking for Maintainer"),
+                    issue(1, "2024-01-01", "OWNER", "Looking for maintainers"),
+                ]);
+            }
         } else if query.contains("t0:") {
             assert!(query.contains("ann") && query.contains("bob") && !query.contains("dan"));
             data["t0"] = project("ann/asks");
@@ -128,6 +141,18 @@ fn wanted_keeps_only_real_requests() {
         assert_eq!(row.replace("\\|", "").matches('|').count(), 6, "{row}");
         assert!(!row.contains(" @someone"), "{row}");
     }
+}
+
+/// As Jake-Shadle/xwin did in 2026: recent commits, and an issue that asks.
+#[test]
+fn check_finds_the_request_of_a_living_project() {
+    let name = Name::parse("joe/alive").unwrap();
+    let request = Request::Check(vec![name]);
+    let outcome = engine().run(&request, Sort::Wanted, &|_| {}).unwrap();
+    let item = &outcome.items[0];
+    assert_eq!(item.decision.verdict, Verdict::OwnerAsks);
+    let ask = item.evidence.project.ask.as_ref().unwrap();
+    assert_eq!(ask.issue, Some(("2026-11-09".into(), 2)));
 }
 
 #[test]

@@ -235,7 +235,15 @@ impl Engine {
             Request::Stars { user, day, limit } => self.stars(user.as_deref(), day, *limit, on),
             Request::Deps { folder, limit } => self.deps(folder, *limit, on),
             Request::Check(names) => {
-                let candidates = names.iter().cloned().map(Candidate::new).collect();
+                let asks = collect::asks_in_issues(self.graph.as_ref(), names)?;
+                let candidates = names
+                    .iter()
+                    .zip(asks)
+                    .map(|(name, ask)| Candidate {
+                        ask,
+                        ..Candidate::new(name.clone())
+                    })
+                    .collect();
                 let items = self.look_at(candidates, on, |_| true)?;
                 Ok(Outcome {
                     items,

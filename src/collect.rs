@@ -659,6 +659,56 @@ fn find_candidates(graph: &dyn Graph, item: &mut Evidence, since: &str) -> Candi
     }
 }
 
+/// The newest open issue of each project in which its owner asks for a
+/// maintainer, in the order of `names`.
+pub fn asks_in_issues(graph: &dyn Graph, names: &[Name]) -> Result<Vec<Option<Ask>>, String> {
+    let batches: Vec<&[Name]> = names.chunks(ISSUE_SEARCHES).collect();
+    let answers = at_once(&batches, |batch| {
+        let parts: String = batch
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let query = format!(
+                    "repo:{name} is:issue is:open in:title sort:created-desc \
+                     maintainer OR maintainers OR adoption"
+                );
+                format!(
+                    "a{i}: search(type: ISSUE, first: 20, query: {}) {{
+                       nodes {{ ... on Issue {{ number title createdAt state authorAssociation }} }}
+                     }}\n",
+                    quoted(&query)
+                )
+            })
+            .collect();
+        let answer = graph.ask(&format!("{{ {parts} }}"))?;
+        if let Some(problem) = answer.problem {
+            return Err(format!(
+                "the search for the owner's request failed: {problem}"
+            ));
+        }
+        let newest = |i: usize| {
+            list(&answer.data[format!("a{i}")]["nodes"])
+                .iter()
+                .filter_map(|issue| {
+                    let title = issue["title"].as_str()?;
+                    let day = day_of(issue["createdAt"].as_str()?)?;
+                    let number = issue["number"].as_u64()?;
+                    is_open_ask(issue, title).then(|| Ask {
+                        quote: title.into(),
+                        issue: Some((day, number)),
+                    })
+                })
+                .max_by(|a, b| a.issue.cmp(&b.issue))
+        };
+        Ok((0..batch.len()).map(newest).collect::<Vec<_>>())
+    });
+    let answers: Result<Vec<_>, String> = answers.into_iter().collect();
+    Ok(answers?.into_iter().flatten().collect())
+}
+
+/// Searches in one question to GitHub.
+const ISSUE_SEARCHES: usize = 10;
+
 /// An open issue in which someone who runs the project asks for a maintainer.
 fn is_open_ask(issue: &Value, title: &str) -> bool {
     let association = issue["authorAssociation"].as_str().unwrap_or("");

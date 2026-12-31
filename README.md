@@ -42,13 +42,16 @@ Try it: `revivable wanted --language python` works right away, from the weekly l
 
 ## Start here
 
-Type `revivable`. Choose with the arrow keys and Enter; `?` shows all keys, `o` opens a project in your browser, `b` saves a plan for taking it over. The top line always shows the same thing as a command, so you can move on to these when you like:
+Type `revivable`. Choose with the arrow keys and Enter; `?` shows all keys, `o` opens a project in your browser, `b` saves a plan for taking it over, `m` finds more like it, `f` keeps it on your shortlist and `t` changes the colours. The top line always shows the same thing as a command, so you can move on to these when you like:
 
 | Command | What you get |
 |---|---|
 | `revivable wanted` | Projects whose owner is looking for a maintainer, with the request |
 | `revivable find games media` | A mix of quiet projects of some kinds |
 | `revivable find trackers -l php` | Old BitTorrent tracker code written in PHP |
+| `revivable like WhatCD/Gazelle` | Projects of the same sort, dead or alive |
+| `revivable keep WhatCD/Gazelle` | Puts it on your shortlist |
+| `revivable keep` | The shortlist, and what changed since |
 | `revivable kinds` | What each kind searches, and how to add your own |
 | `revivable find --surprise` | A random corner of GitHub, for ideas |
 | `revivable search terminal music` | Quiet projects with your words |
@@ -86,6 +89,20 @@ $ revivable deps .
 
 (shortened)
 
+## More like this
+
+`revivable like OWNER/NAME`, or `m` in the full-screen view, finds projects that say the same about themselves: shared topics, and shared words in the name and description, where rare ones count for more. Every result says what it shares. For [autodl-irssi](https://github.com/autodl-community/autodl-irssi), which stopped in 2020, it finds the living [autobrr](https://github.com/autobrr/autobrr); for WhatCD's Gazelle, the version OPSnet still works on. `--pulse active` shows only the living ones, `--pulse quiet` only the quiet ones.
+
+No AI model is involved, so the same question gives the same answer until GitHub changes. A project that says little about itself finds little.
+
+## Your shortlist
+
+`f` in the full-screen view, or `revivable keep OWNER/NAME`, remembers a project with its stars, its last commit and the answer of that day. `revivable keep` then shows what changed, such as `was "Worth a look", now "Still active", new commits`. It is one small file on your computer: `%APPDATA%\revivable\kept.json`, or `~/.config/revivable/kept.json`. `--remove` takes projects off again.
+
+## Its life in one line
+
+The small columns next to a project are its commits, one sign for each year up to this one. Busy years stand high and glow, quiet years are dots. An open project shows the same as a chart. The commits are counted on the main branch from 2008 on, bots included.
+
 ## The takeover plan
 
 `revivable brief OWNER/NAME > plan.md` writes down what to do and in which order: ask the owner first (with a draft to put in your own words), what the licence asks of you, what people want, who else is working on it, and the first steps with the usual build and test commands for the language. It ends with rules for a coding agent, such as reading scripts before running them and not posting anything without your yes.
@@ -98,7 +115,7 @@ revivable speaks the Model Context Protocol, so an assistant can look for projec
 claude mcp add revivable -- revivable mcp
 ```
 
-Other tools want the command `revivable` with the argument `mcp`. It offers `wanted`, `find`, `search`, `check` and `brief`, all read-only.
+Other tools want the command `revivable` with the argument `mcp`. It offers `wanted`, `find`, `search`, `like`, `check` and `brief`, all read-only. Then you can ask in your own words, such as "find me an old PHP torrent tracker with a clear licence, and tell me who still works on something like it", and the AI tool gets facts to answer with instead of its memory.
 
 ## In scripts and automatic checks
 
@@ -165,7 +182,7 @@ Then `revivable find irc` works, and `irc` is in the full-screen view too. A nam
 | `--github-only` | Do not ask the package registries |
 | `--ascii` | Plain letters instead of stars and bars |
 
-`revivable COMMAND --help` lists what each command takes. Colours follow your terminal's theme, and `NO_COLOR` turns them off. Checking 16 projects takes about half a minute; in the full-screen view they appear as they come in.
+`revivable COMMAND --help` lists what each command takes. The full-screen view has four colour themes: `ember`, `tide`, the light `paper`, and `terminal`, which uses your terminal's own colours. `t` changes them and the choice is remembered; `REVIVABLE_THEME` sets one. `NO_COLOR` turns colours off. Checking 16 projects takes about half a minute; in the full-screen view they appear as they come in.
 
 ## The answers
 

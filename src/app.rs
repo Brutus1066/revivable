@@ -5,15 +5,18 @@ use crate::brief::brief;
 use crate::collect::Filter;
 use crate::date::years_before;
 use crate::engine::{Engine, Event, Outcome, Request, Sort, arrange, surprise};
+use crate::kept::{self, Kept, Shortlist};
 use crate::kinds::{self, Kind};
+use crate::like::Pulse;
 use crate::name::Name;
 use crate::report::{self, Item, clean};
+use crate::theme::{self, THEMES};
 use crate::verdict::Verdict;
 use crate::view::{self, Role, cut, short_number};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
@@ -26,6 +29,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use unicode_width::UnicodeWidthStr;
 
 const PAGE: usize = 24;
+/// How many years a line of a list shows.
+const LIFE: usize = 12;
+/// How many lists the way back goes through.
+const MOST_BEFORE: usize = 20;
 /// From this width on, the list and one project stand side by side.
 const WIDE: u16 = 110;
 
@@ -39,9 +46,10 @@ enum Choice {
     Stars,
     Deps,
     Active,
+    Kept,
 }
 
-const CHOICES: [(Choice, &str, &str, &str); 8] = [
+const CHOICES: [(Choice, &str, &str, &str); 9] = [
     (
         Choice::Wanted,
         "Owners asking for help",
@@ -94,6 +102,13 @@ const CHOICES: [(Choice, &str, &str, &str); 8] = [
         "Living projects by kind",
         "The same kinds, but projects with recent work, to use or to help.",
         "revivable find privacy --active",
+    ),
+    (
+        Choice::Kept,
+        "Your shortlist",
+        "The projects you kept with f, and what changed since: new commits, a new answer, more \
+         stars.",
+        "revivable keep",
     ),
 ];
 
@@ -157,6 +172,12 @@ pub struct App {
     language: Option<String>,
     input: Option<Input>,
     results: Option<Results>,
+    /// The lists that led to this one, by asking for more like something.
+    before: Vec<Results>,
+    shortlist: Option<Shortlist>,
+    kept: Vec<Kept>,
+    theme: usize,
+    remembers_theme: bool,
     says: Option<(Role, String)>,
     shows_help: bool,
     has_color: bool,
@@ -166,6 +187,12 @@ pub struct App {
 
 pub fn run(engine: Engine) -> Result<(), String> {
     let mut app = App::new(engine);
+    app.theme = theme::first();
+    match Shortlist::usual().and_then(|list| Ok((list.read()?, list))) {
+        Ok((kept, list)) => (app.kept, app.shortlist) = (kept, Some(list)),
+        // Better said now than when a project is lost.
+        Err(problem) => app.says = Some((Role::Bad, problem)),
+    }
     // Also puts the screen back if the program should ever panic.
     let mut terminal = ratatui::try_init().map_err(|e| format!("no full-screen view: {e}"))?;
     let result = (|| -> std::io::Result<()> {
@@ -184,6 +211,9 @@ pub fn run(engine: Engine) -> Result<(), String> {
         Ok(())
     })();
     ratatui::restore();
+    if app.remembers_theme {
+        theme::remember(app.theme);
+    }
     result.map_err(|e| e.to_string())
 }
 
@@ -203,6 +233,11 @@ impl App {
             language: None,
             input: None,
             results: None,
+            before: Vec::new(),
+            shortlist: None,
+            kept: Vec::new(),
+            theme: theme::TERMINAL,
+            remembers_theme: false,
             says: None,
             shows_help: false,
             has_color: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
@@ -360,6 +395,10 @@ impl App {
             Choice::Check => self.input = ask(Purpose::Check),
             Choice::Stars => self.input = ask(Purpose::Stars),
             Choice::Deps => self.input = ask(Purpose::Deps),
+            Choice::Kept => match self.shortlist.clone() {
+                Some(list) => self.start(Request::Kept(list), "revivable keep".into()),
+                None => self.says = Some((Role::Bad, NO_SHORTLIST.into())),
+            },
         }
     }
 
@@ -409,6 +448,61 @@ impl App {
         }
     }
 
+    /// The way back leads to the list this was asked from.
+    fn more_like_this(&mut self) {
+        let Some(mut results) = self.results.take() else {
+            return;
+        };
+        let name = results
+            .current()
+            .and_then(|item| item.evidence.project.name.clone());
+        let Some(name) = name else {
+            self.results = Some(results);
+            return;
+        };
+        if !results.is_done {
+            // Its other answers are thrown away from here on.
+            results.is_done = true;
+            results.notes = vec!["Stopped before every project was looked at.".into()];
+        }
+        if self.before.len() == MOST_BEFORE {
+            self.before.remove(0);
+        }
+        self.before.push(results);
+        let command = format!("revivable like {name}{}", self.language_option());
+        let request = Request::Like {
+            name,
+            language: self.language.clone(),
+            pulse: Pulse::Any,
+            limit: PAGE,
+        };
+        self.start(request, command);
+    }
+
+    fn keep(&mut self) {
+        let Some(item) = self.results.as_ref().and_then(Results::current) else {
+            return;
+        };
+        let name = item.name();
+        let Some(list) = &self.shortlist else {
+            self.says = Some((Role::Bad, NO_SHORTLIST.into()));
+            return;
+        };
+        let is_kept = kept::place(&self.kept, &name).is_some();
+        let done = if is_kept {
+            list.remove(&name).map(|_| "taken off your shortlist")
+        } else {
+            list.add(item).map(|_| "is on your shortlist now")
+        };
+        self.says = Some(match done.and_then(|what| Ok((what, list.read()?))) {
+            Ok((what, kept)) => {
+                self.kept = kept;
+                (Role::Good, format!("{name} {what}"))
+            }
+            Err(problem) => (Role::Bad, problem),
+        });
+    }
+
     // Keys
 
     pub fn press(&mut self, key: KeyEvent) {
@@ -429,6 +523,11 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.is_over = true,
             KeyCode::Char('?') | KeyCode::F(1) => self.shows_help = true,
+            KeyCode::Char('t') => {
+                self.theme = (self.theme + 1) % THEMES.len();
+                self.remembers_theme = true;
+                self.says = Some((Role::Accent, format!("theme: {}", THEMES[self.theme].name)));
+            }
             code => match self.screen {
                 Screen::Home => self.press_home(code),
                 Screen::Kinds => self.press_kinds(code),
@@ -557,6 +656,10 @@ impl App {
                 } else {
                     // Whatever is still on its way is no longer wanted.
                     self.run += 1;
+                    if let Some(before) = self.before.pop() {
+                        self.results = Some(before);
+                        return;
+                    }
                     self.screen = match results.request {
                         Request::Find { .. } if CHOICES[self.choice].0 != Choice::Surprise => {
                             Screen::Kinds
@@ -581,6 +684,8 @@ impl App {
                 self.says = Some((Role::Accent, format!("sorted by {}", results.sort.name())));
             }
             KeyCode::Char('n') => self.next_page(),
+            KeyCode::Char('m') => self.more_like_this(),
+            KeyCode::Char('f') => self.keep(),
             KeyCode::Char('o') => {
                 if let Some(item) = results.current() {
                     self.says = Some(open(&item.url()));
@@ -621,21 +726,47 @@ impl App {
     // Drawing
 
     fn style(&self, role: Role) -> Style {
-        let (color, modifier) = match role {
-            Role::Plain => (None, Modifier::empty()),
-            Role::Strong => (None, Modifier::BOLD),
-            Role::Quiet => (None, Modifier::DIM),
-            Role::Good => (Some(Color::LightGreen), Modifier::empty()),
-            Role::Warn => (Some(Color::LightYellow), Modifier::empty()),
-            Role::Bad => (Some(Color::LightRed), Modifier::empty()),
-            Role::Accent => (Some(Color::LightCyan), Modifier::empty()),
-            Role::Link => (Some(Color::LightBlue), Modifier::empty()),
-        };
-        let style = Style::new().add_modifier(modifier);
-        match color {
-            Some(color) if self.has_color => style.fg(color),
-            _ => style,
+        self.without_color(THEMES[self.theme].style(role))
+    }
+
+    /// `NO_COLOR` leaves only bold, dim and reversed.
+    fn without_color(&self, style: Style) -> Style {
+        if self.has_color {
+            return style;
         }
+        Style {
+            fg: None,
+            bg: None,
+            ..style
+        }
+    }
+
+    fn base(&self) -> Style {
+        self.without_color(THEMES[self.theme].base())
+    }
+
+    fn selected(&self) -> Style {
+        self.without_color(THEMES[self.theme].selected())
+    }
+
+    /// Empties a part of the window for something on top of it.
+    fn clear(&self, frame: &mut Frame, area: Rect) {
+        frame.render_widget(Clear, area);
+        frame.buffer_mut().set_style(area, self.base());
+    }
+
+    /// A key as a little cap.
+    fn key(&self, key: &str) -> Span<'static> {
+        let style = self.style(Role::Accent).patch(self.selected());
+        let is_flat = self.selected() == Style::new();
+        Span::styled(
+            if is_flat {
+                key.to_string()
+            } else {
+                format!(" {key} ")
+            },
+            style,
+        )
     }
 
     fn span(&self, role: Role, text: impl Into<String>) -> Span<'static> {
@@ -667,7 +798,6 @@ impl App {
         } else {
             ASCII
         };
-        let role = if is_active { Role::Good } else { Role::Quiet };
         let title = if title.is_empty() {
             String::new()
         } else {
@@ -675,12 +805,13 @@ impl App {
         };
         Block::bordered()
             .border_set(set)
-            .border_style(self.style(role))
+            .border_style(self.without_color(THEMES[self.theme].border(is_active)))
             .title(self.span(Role::Strong, title))
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
+        frame.buffer_mut().set_style(area, self.base());
         if area.width < 40 || area.height < 10 {
             let text = "Please make the window larger. q quits.";
             frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), area);
@@ -709,22 +840,35 @@ impl App {
 
     fn draw_top(&self, frame: &mut Frame, area: Rect) {
         let mut spans = vec![
-            self.span(Role::Good, format!(" {} ", view::bar())),
+            self.span(Role::Accent, format!(" {} ", view::bar())),
             self.span(Role::Strong, "revivable"),
             self.span(Role::Quiet, format!(" {}", env!("CARGO_PKG_VERSION"))),
         ];
+        if self.screen == Screen::Home && Self::has_logo(area.width, frame.area().height) {
+            // The name stands right below, and larger.
+            spans.drain(..2);
+        }
+        let right = format!("{} kept   {} ", self.kept.len(), THEMES[self.theme].name);
+        let room = usize::from(area.width).saturating_sub(24 + right.width());
         if let (Screen::Results, Some(results)) = (self.screen, &self.results) {
-            let command = cut(
-                &clean(&results.command),
-                usize::from(area.width).saturating_sub(24),
-            );
+            let command = cut(&clean(&results.command), room);
             spans.push(self.span(Role::Quiet, "   $ "));
             spans.push(self.span(Role::Accent, command));
         } else if let Some(language) = &self.language {
             spans.push(self.span(Role::Quiet, "   language "));
-            spans.push(self.span(Role::Accent, clean(language)));
+            spans.push(self.span(Role::Accent, cut(&clean(language), room)));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        if area.width >= 70 {
+            let right = Line::from(self.span(Role::Quiet, right)).right_aligned();
+            let width = u16::try_from(right.width()).unwrap_or(0).min(area.width);
+            let place = Rect {
+                x: area.right() - width,
+                width,
+                ..area
+            };
+            frame.render_widget(right, place);
+        }
     }
 
     fn draw_bottom(&self, frame: &mut Frame, area: Rect) {
@@ -738,8 +882,9 @@ impl App {
         let keys: &[(&str, &str)] = match self.screen {
             Screen::Home => &[
                 ("enter", "go"),
-                ("1-8", "pick"),
+                ("1-9", "pick"),
                 ("l", "language"),
+                ("t", "theme"),
                 ("?", "keys"),
                 ("q", "quit"),
             ],
@@ -754,14 +899,17 @@ impl App {
             Screen::Results if is_open => &[
                 ("esc", "back"),
                 ("o", "browser"),
+                ("m", "more like this"),
+                ("f", "keep"),
                 ("b", "takeover plan"),
-                ("up/down", "scroll"),
                 ("?", "keys"),
                 ("q", "quit"),
             ],
             Screen::Results => &[
                 ("enter", "details"),
                 ("esc", "back"),
+                ("m", "more like this"),
+                ("f", "keep"),
                 ("o", "browser"),
                 ("s", "sort"),
                 ("/", "filter"),
@@ -773,8 +921,8 @@ impl App {
         };
         let mut spans = vec![Span::raw(" ")];
         for (key, what) in keys {
-            spans.push(self.span(Role::Accent, *key));
-            spans.push(self.span(Role::Quiet, format!(" {what}   ")));
+            spans.push(self.key(key));
+            spans.push(self.span(Role::Quiet, format!(" {what}  ")));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
@@ -793,7 +941,95 @@ impl App {
         self.span(Role::Good, if is_selected { " > " } else { "   " })
     }
 
+    fn has_logo(width: u16, height: u16) -> bool {
+        view::is_rich() && width >= 40 && height >= 26
+    }
+
+    /// The name, from cold to glowing.
+    fn draw_logo(&self, frame: &mut Frame, area: Rect) {
+        const LETTERS: [[&str; 2]; 9] = [
+            ["█▀█", "█▀▄"],
+            ["█▀▀", "██▄"],
+            ["█ █", "▀▄▀"],
+            ["█", "█"],
+            ["█ █", "▀▄▀"],
+            ["▄▀█", "█▀█"],
+            ["█▄▄", "█▄█"],
+            ["█  ", "█▄▄"],
+            ["█▀▀", "██▄"],
+        ];
+        let says = ["Open source that went quiet,", "and who could carry it on."];
+        let line = |row: usize| {
+            let mut spans = vec![Span::raw("  ")];
+            for (i, letter) in LETTERS.iter().enumerate() {
+                let heat = Role::Heat(u8::try_from(i).unwrap_or(8));
+                spans.push(self.span(heat, format!("{} ", letter[row])));
+            }
+            if area.width >= 74 {
+                spans.push(self.span(Role::Quiet, format!("   {}", says[row])));
+            }
+            Line::from(spans)
+        };
+        let lines = vec![Line::default(), line(0), line(1)];
+        frame.render_widget(Paragraph::new(lines), area);
+    }
+
+    /// What the colours and signs of the lists mean.
+    fn legend(&self) -> Vec<Line<'static>> {
+        let answers = [
+            (Verdict::OwnerAsks, "the owner looks for someone"),
+            (Verdict::WorthALook, "quiet, and nobody carries it on"),
+            (Verdict::NoClearLicence, "ask before you reuse the code"),
+            (Verdict::MovedOn, "someone carries it on elsewhere"),
+            (Verdict::StillActive, "people work on it"),
+        ];
+        let mut lines = vec![Line::from(self.span(Role::Quiet, "The answers"))];
+        for (verdict, meaning) in answers {
+            let label = format!(" {} ", report::label(verdict));
+            let gap = " ".repeat(31_usize.saturating_sub(label.width()));
+            lines.push(Line::from(vec![
+                self.span(Role::Badge(verdict), label),
+                Span::raw(gap),
+                Span::raw(meaning),
+            ]));
+        }
+        lines.push(Line::default());
+        lines.push(Line::from(self.span(Role::Quiet, "The life line")));
+        let signs = ["▂", "▅", "█", "▆", "▃", "▁", "·", "·", "·", "·"];
+        let heats = [3, 5, 8, 6, 4, 3, 0, 0, 0, 0];
+        let mut line: Vec<Span> = signs
+            .iter()
+            .zip(heats)
+            .map(|(sign, heat)| self.span(Role::Heat(heat), *sign))
+            .collect();
+        line.push(Span::raw(" ".repeat(21)));
+        line.push(Span::raw("commits, a sign for each year"));
+        lines.push(Line::from(line));
+        lines
+    }
+
+    /// Colours line `line` inside a block, over its whole width.
+    fn mark(&self, frame: &mut Frame, block: Rect, line: usize) {
+        let y = block.y + 1 + u16::try_from(line).unwrap_or(0);
+        if y + 1 < block.bottom() && block.width > 2 {
+            let row = Rect {
+                x: block.x + 1,
+                y,
+                width: block.width - 2,
+                height: 1,
+            };
+            frame.buffer_mut().set_style(row, self.selected());
+        }
+    }
+
     fn draw_home(&self, frame: &mut Frame, area: Rect) {
+        let mut area = area;
+        if Self::has_logo(area.width, frame.area().height) {
+            let [logo, rest] =
+                Layout::vertical([Constraint::Length(4), Constraint::Min(3)]).areas(area);
+            self.draw_logo(frame, logo);
+            area = rest;
+        }
         let (left, right) = Self::columns(area, 42, 36);
         let rows = CHOICES.iter().enumerate().map(|(i, (_, name, _, _))| {
             let is_selected = i == self.choice;
@@ -821,6 +1057,12 @@ impl App {
             Paragraph::new(lines).block(self.block("What are you after?", true)),
             left,
         );
+        let line = if is_tall {
+            2 * self.choice + 1
+        } else {
+            self.choice
+        };
+        self.mark(frame, left, line);
         let Some(right) = right else {
             return;
         };
@@ -846,6 +1088,10 @@ impl App {
             "Every command also takes --json and --markdown. revivable only reads: it never posts, \
              stars or forks anything.",
         )));
+        if view::is_rich() && right.height >= 26 && right.width >= 66 {
+            lines.push(Line::default());
+            lines.extend(self.legend());
+        }
         let block = self
             .block(name, false)
             .padding(ratatui::widgets::Padding::horizontal(1));
@@ -894,6 +1140,7 @@ impl App {
         };
         let list = Paragraph::new(rows.collect::<Vec<_>>()).block(self.block(title, true));
         frame.render_widget(list, left);
+        self.mark(frame, left, self.kind - first);
         let Some(right) = right else {
             return;
         };
@@ -945,7 +1192,7 @@ impl App {
         if has_item && (is_single || results.is_open && area.width < WIDE) {
             self.draw_detail(frame, area, &mut results, true);
         } else if has_item && area.width >= WIDE {
-            let columns = [Constraint::Percentage(46), Constraint::Percentage(54)];
+            let columns = [Constraint::Percentage(52), Constraint::Percentage(48)];
             let [left, right] = Layout::horizontal(columns).areas(area);
             let is_open = results.is_open;
             self.draw_list(frame, left, &mut results, !is_open);
@@ -1000,11 +1247,15 @@ impl App {
             }
             (false, None) => format!("{} asking GitHub", self.spinner()),
         };
-        let block = self.block(&title, is_active);
+        let block = self
+            .block(&title, is_active)
+            .title_bottom(self.summary(results, &shown));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let notes: Vec<Line> = results
-            .notes
+        // What is new with the selected one stands below the shortlist.
+        let news = results.current().and_then(|item| item.news.clone());
+        let texts: Vec<String> = news.into_iter().chain(results.notes.clone()).collect();
+        let notes: Vec<Line> = texts
             .iter()
             .map(|note| Line::from(self.span(Role::Quiet, clean(note))))
             .collect();
@@ -1024,17 +1275,36 @@ impl App {
                 lines.push(Line::default());
                 lines.extend(notes);
             } else {
+                lines.push(Line::from(vec![
+                    Span::raw(" "),
+                    self.span(Role::Strong, "Asking GitHub"),
+                ]));
+                let text = match &results.request {
+                    Request::Find { kinds, .. } => {
+                        let all = kinds
+                            .iter()
+                            .flat_map(|kind| kind.topics.iter().chain(kind.words));
+                        let all: Vec<&str> = all.copied().collect();
+                        format!("for {}", all.join(", "))
+                    }
+                    Request::Like { name, .. } => {
+                        format!("for projects that share topics and words with {name}")
+                    }
+                    Request::Kept(_) => "what is new with the projects you kept".into(),
+                    _ => "The first projects arrive in a few seconds.".into(),
+                };
                 lines.push(Line::from(
-                    self.span(Role::Quiet, " The first projects arrive in a few seconds."),
+                    self.span(Role::Quiet, format!(" {}", clean(&text))),
                 ));
+                lines.push(Line::default());
+                lines.push(Line::from(self.progress(results, 40)));
             }
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
             return;
         }
         let width = usize::from(inner.width);
         let notes = Paragraph::new(notes).wrap(Wrap { trim: true });
-        let wanted: usize = results
-            .notes
+        let wanted: usize = texts
             .iter()
             .map(|note| note.width() / width.max(1) + 1)
             .sum();
@@ -1049,14 +1319,26 @@ impl App {
         frame.render_widget(notes, foot);
 
         // The name gets what the numbers leave over.
-        let has_used = width >= 58;
-        let has_answer = width >= 70;
-        let numbers = 7 + 7 + if has_used { 9 } else { 0 } + if has_answer { 10 } else { 0 };
+        let has_life = width >= 50;
+        let has_used = width >= 68;
+        let has_answer = width >= 78;
+        let mut numbers = 7 + 7;
+        for (is_shown, columns) in [(has_life, LIFE + 2), (has_used, 9), (has_answer, 11)] {
+            numbers += if is_shown { columns } else { 0 };
+        }
         let name_width = width.saturating_sub(numbers + 6).max(10);
         let mut header = format!(
             "     {:<name_width$}{:>7}{:>7}",
             "project", "stars", "quiet"
         );
+        if has_life {
+            let year = results.items[shown[0]]
+                .today
+                .get(..4)
+                .unwrap_or("")
+                .to_string();
+            header += &format!("  {:<gap$}{year}", "life to", gap = LIFE - year.len());
+        }
         if has_used {
             header += &format!("{:>9}", "used/mo");
         }
@@ -1077,8 +1359,15 @@ impl App {
             let evidence = &item.evidence;
             let is_selected = i == selected;
             let verdict = item.decision.verdict;
-            let name = cut(&clean(&item.name()), name_width - 1);
-            let pad = " ".repeat(name_width - name.width());
+            let is_kept = kept::place(&self.kept, &item.name()).is_some();
+            let sign = match (is_kept, view::is_rich()) {
+                _ if item.has_news() => " new",
+                (true, true) => " ◆",
+                (true, false) => " +",
+                (false, _) => "",
+            };
+            let name = cut(&clean(&item.name()), name_width - 1 - sign.width());
+            let pad = " ".repeat(name_width - name.width() - sign.width());
             let (age_role, age) = view::short_age(item);
             let mut spans = vec![
                 self.marker(is_selected),
@@ -1089,14 +1378,21 @@ impl App {
                     } else {
                         Role::Plain
                     },
-                    name + &pad,
+                    name,
                 ),
+                self.span(Role::Accent, sign),
+                Span::raw(pad),
                 self.span(
                     Role::Warn,
                     format!("{:>7}", short_number(evidence.project.stars)),
                 ),
                 self.span(age_role, format!("{age:>7}")),
             ];
+            if has_life {
+                spans.push(Span::raw("  "));
+                let line = view::life_line(item, LIFE).into_iter();
+                spans.extend(line.map(|(role, sign)| self.span(role, sign)));
+            }
             if has_used {
                 let downloads = evidence.usage.as_ref().and_then(|usage| usage.downloads);
                 let used = downloads.map(|d| d.a_month()).filter(|n| *n > 0);
@@ -1112,6 +1408,66 @@ impl App {
             Line::from(spans)
         });
         frame.render_widget(Paragraph::new(rows.collect::<Vec<_>>()), body);
+        let row = Rect {
+            y: body.y + u16::try_from(selected - results.offset).unwrap_or(0),
+            height: 1,
+            ..body
+        };
+        frame
+            .buffer_mut()
+            .set_style(row.intersection(body), self.selected());
+    }
+
+    /// How far it is, and then how many there are of each answer.
+    fn summary(&self, results: &Results, shown: &[usize]) -> Line<'static> {
+        if results.is_done {
+            return self.counts(results, shown);
+        }
+        if results.items.is_empty() {
+            // The empty list shows it, and larger.
+            return Line::default();
+        }
+        Line::from(self.progress(results, 20))
+    }
+
+    fn progress(&self, results: &Results, cells: usize) -> Vec<Span<'static>> {
+        let done = results.items.len() + results.left_out;
+        let all = results.total.unwrap_or(0).max(1);
+        let full = (done * cells / all).min(cells);
+        let (on, off) = if view::is_rich() {
+            ("━", "─")
+        } else {
+            ("=", "-")
+        };
+        let line = (0..cells).map(|i| {
+            if i < full {
+                let heat = u8::try_from(3 + i * 5 / (cells - 1)).unwrap_or(8);
+                self.span(Role::Heat(heat), on)
+            } else {
+                self.span(Role::Heat(0), off)
+            }
+        });
+        std::iter::once(Span::raw(" "))
+            .chain(line)
+            .chain([Span::raw(" ")])
+            .collect()
+    }
+
+    fn counts(&self, results: &Results, shown: &[usize]) -> Line<'static> {
+        let mut counts: Vec<(Verdict, usize)> = Vec::new();
+        for index in shown {
+            let verdict = results.items[*index].decision.verdict;
+            match counts.iter_mut().find(|(known, _)| *known == verdict) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((verdict, 1)),
+            }
+        }
+        counts.sort();
+        let spans = counts.into_iter().map(|(verdict, count)| {
+            let text = format!(" {count} {} ", short_answer(verdict));
+            self.span(view::role_of(verdict), text)
+        });
+        Line::from_iter(spans)
     }
 
     fn spinner(&self) -> &'static str {
@@ -1157,7 +1513,7 @@ impl App {
             Line::default(),
             Line::from(self.span(Role::Quiet, format!("{hint}. enter, or esc"))),
         ];
-        frame.render_widget(Clear, popup);
+        self.clear(frame, popup);
         frame.render_widget(Paragraph::new(lines).block(block), popup);
         let column = inner.x + u16::try_from(text.width()).unwrap_or(0);
         frame.set_cursor_position((column, inner.y));
@@ -1169,12 +1525,15 @@ impl App {
             ("enter", "open"),
             ("esc", "back"),
             ("o", "open the project in your browser"),
+            ("m", "more like this one, dead or alive"),
+            ("f", "keep it on your shortlist, or take it off"),
             ("b", "save a takeover plan for it (Markdown)"),
             ("w", "save a report on the whole list (Markdown)"),
             ("s", "sort: wanted, stars, used, new"),
             ("/", "show only some of the list"),
             ("n", "the next ones"),
-            ("l", "language, on the first screen"),
+            ("l", "language, before a search"),
+            ("t", "the next colour theme"),
             ("q, ctrl+c", "quit"),
         ];
         let mut lines = vec![Line::default()];
@@ -1186,10 +1545,12 @@ impl App {
         }));
         let height = u16::try_from(lines.len()).unwrap_or(0) + 3;
         let popup = Self::popup(area, 62, height);
-        frame.render_widget(Clear, popup);
+        self.clear(frame, popup);
         frame.render_widget(Paragraph::new(lines).block(self.block("Keys", true)), popup);
     }
 }
+
+const NO_SHORTLIST: &str = "the shortlist could not be read, so nothing is changed";
 
 fn short_answer(verdict: Verdict) -> &'static str {
     match verdict {
@@ -1211,7 +1572,7 @@ impl Results {
             let language = project.language.as_deref().unwrap_or("");
             let texts = [
                 &item.name(),
-                project.description.as_str(),
+                &project.about(),
                 language,
                 item.tag.as_deref().unwrap_or(""),
             ];
@@ -1341,6 +1702,8 @@ mod tests {
             decision: decide(&evidence, "2025-12-23"),
             evidence,
             tag: None,
+            news: None,
+            rank: 0,
             today: "2026-12-23".into(),
         }
     }
@@ -1457,6 +1820,57 @@ mod tests {
         assert_eq!(app.screen, Screen::Home);
         press(&mut app, "q");
         assert!(app.is_over);
+    }
+
+    #[test]
+    fn keeps_and_forgets_a_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = with_results(&[("a/first", 9000), ("b/second", 50)]);
+        press(&mut app, "f");
+        assert!(screen(&mut app, 120, 24).contains("could not be read"));
+        app.shortlist = Some(Shortlist::at(folder.path().join("kept.json")));
+        press(&mut app, "jf");
+        let text = screen(&mut app, 120, 24);
+        assert!(text.contains("b/second is on your shortlist now"), "{text}");
+        assert!(
+            text.contains("1 kept") && text.contains("b/second +"),
+            "{text}"
+        );
+        press(&mut app, "f");
+        assert!(screen(&mut app, 120, 24).contains("taken off") && app.kept.is_empty());
+    }
+
+    #[test]
+    fn more_like_this_leads_back() {
+        let mut app = with_results(&[("a/first", 9000), ("b/second", 50)]);
+        press(&mut app, "jm");
+        let results = app.results.as_ref().unwrap();
+        assert_eq!(results.command, "revivable like b/second");
+        assert!(matches!(&results.request, Request::Like { name, .. } if name.repo == "second"));
+        // The list from before, with the same project selected.
+        press(&mut app, "\u{1b}");
+        let results = app.results.as_ref().unwrap();
+        assert_eq!(results.current().unwrap().name(), "b/second");
+        assert!(app.before.is_empty() && app.screen == Screen::Results);
+    }
+
+    #[test]
+    fn every_theme_draws_and_no_color_means_none() {
+        let mut app = with_results(&[("a/first", 9000)]);
+        for has_color in [true, false] {
+            app.has_color = has_color;
+            for _ in 0..THEMES.len() {
+                press(&mut app, "t");
+                let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+                terminal.draw(|frame| app.draw(frame)).unwrap();
+                let cells = &terminal.backend().buffer().content;
+                let is_plain = |cell: &ratatui::buffer::Cell| {
+                    let reset = ratatui::style::Color::Reset;
+                    cell.fg == reset && cell.bg == reset
+                };
+                assert_eq!(cells.iter().all(is_plain), !has_color);
+            }
+        }
     }
 
     #[test]

@@ -99,6 +99,8 @@ pub struct Project {
     /// The newest on the default branch, newest first.
     pub commits: Vec<Commit>,
     pub has_more_commits: bool,
+    /// Commits by year, from the first year with any. Empty when not known.
+    pub years: Vec<(u32, u64)>,
     /// Day and tag.
     pub release: Option<(String, String)>,
     pub notice: Option<Notice>,

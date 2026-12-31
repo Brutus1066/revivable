@@ -4,7 +4,9 @@
 use crate::collect::{self, Filter, at_once};
 use crate::date::{today, years_before};
 use crate::github::{Api, Graph, HOW_TO_LOG_IN, NoLogin};
+use crate::kept::{Kept, Shortlist};
 use crate::kinds::Kind;
+use crate::like::{self, Pulse};
 use crate::manifest::{self, Need};
 use crate::name::Name;
 use crate::registry::{self, Http, Usage, Web};
@@ -60,6 +62,15 @@ pub enum Request {
         limit: usize,
     },
     Check(Vec<Name>),
+    /// Projects that say the same about themselves.
+    Like {
+        name: Name,
+        language: Option<String>,
+        pulse: Pulse,
+        limit: usize,
+    },
+    /// The shortlist, and what changed since.
+    Kept(Shortlist),
 }
 
 impl Request {
@@ -108,6 +119,8 @@ struct Candidate {
     tag: Option<String>,
     usage: Option<Usage>,
     ask: Option<Ask>,
+    kept: Option<Kept>,
+    rank: usize,
 }
 
 impl Candidate {
@@ -117,6 +130,8 @@ impl Candidate {
             tag: None,
             usage: None,
             ask: None,
+            kept: None,
+            rank: 0,
         }
     }
 }
@@ -237,6 +252,13 @@ impl Engine {
             } => self.wanted(filter, *skip, *limit, sort, on),
             Request::Stars { user, day, limit } => self.stars(user.as_deref(), day, *limit, on),
             Request::Deps { folder, limit } => self.deps(folder, *limit, on),
+            Request::Like {
+                name,
+                language,
+                pulse,
+                limit,
+            } => self.like(name, language.as_deref(), *pulse, *limit, on),
+            Request::Kept(list) => self.kept(list, on),
             Request::Check(names) => {
                 let asks = collect::asks_in_issues(self.graph.as_ref(), names)?;
                 let candidates = names
@@ -306,12 +328,103 @@ impl Engine {
             let web = self.web.as_deref()?;
             registry::usage(web, &project.packages, project.name.as_ref()?)
         });
-        Item {
+        let mut item = Item {
             decision: decide(&evidence, since),
             evidence,
             tag: candidate.tag.clone(),
+            news: None,
+            rank: candidate.rank,
             today: self.today.clone(),
+        };
+        if let Some(kept) = &candidate.kept {
+            item.news = Some(kept.news(&item));
         }
+        item
+    }
+
+    fn like(
+        &self,
+        name: &Name,
+        language: Option<&str>,
+        pulse: Pulse,
+        limit: usize,
+        on: Listener,
+    ) -> Result<Outcome, String> {
+        let mut qualifiers = String::from("is:public stars:>=1");
+        match pulse {
+            Pulse::Any => {}
+            Pulse::Active => {
+                qualifiers += &format!(" pushed:>={}", years_before(&self.today, 1));
+            }
+            Pulse::Quiet => qualifiers += &format!(" pushed:<{}", years_before(&self.today, 3)),
+        }
+        if let Some(language) = language {
+            qualifiers += &format!(" language:\"{}\"", language.replace(['"', '\\'], ""));
+        }
+        let found = like::search(self.graph.as_ref(), name, &qualifiers, limit)?;
+        let candidates = found
+            .into_iter()
+            .enumerate()
+            .map(|(rank, like)| Candidate {
+                tag: Some(like.shares.join(", ")),
+                rank,
+                ..Candidate::new(like.name)
+            })
+            .collect();
+        let items = self.look_at(candidates, on, |_| true)?;
+        let note = if items.is_empty() {
+            format!("Nothing else on GitHub says enough of what {name} says about itself.")
+        } else {
+            format!(
+                "Like {name}, by shared topics and words. In each group the closest come first."
+            )
+        };
+        Ok(Outcome {
+            items,
+            notes: vec![note],
+            more: json!({ "like": name.to_string() }),
+            ..Outcome::default()
+        })
+    }
+
+    fn kept(&self, list: &Shortlist, on: Listener) -> Result<Outcome, String> {
+        let kept = list.read()?;
+        let all = kept.len();
+        if all == 0 {
+            return Ok(Outcome {
+                notes: vec![
+                    "Your shortlist is empty. Press f on a project, or type: revivable keep \
+                     OWNER/NAME"
+                        .into(),
+                ],
+                ..Outcome::default()
+            });
+        }
+        let candidates = kept
+            .into_iter()
+            .enumerate()
+            .filter_map(|(rank, kept)| {
+                Some(Candidate {
+                    kept: Some(kept.clone()),
+                    rank,
+                    ..Candidate::new(kept.parsed()?)
+                })
+            })
+            .collect();
+        let items = self.look_at(candidates, on, |_| true)?;
+        let mut notes = Vec::new();
+        let gone = all.saturating_sub(items.len());
+        if gone > 0 {
+            notes.push(format!(
+                "{gone} of the {all} on your shortlist are no longer public on GitHub, or are there \
+                 twice under an old and a new name."
+            ));
+        }
+        Ok(Outcome {
+            items,
+            notes,
+            ..Outcome::default()
+        })
     }
 
     fn find(
@@ -367,14 +480,28 @@ impl Engine {
     }
 
     fn search(&self, filter: &Filter, limit: usize, on: Listener) -> Result<Outcome, String> {
-        let (names, total) = collect::search(self.graph.as_ref(), filter, limit)?;
-        let items = self.look_at(names.into_iter().map(Candidate::new).collect(), on, |_| {
-            true
-        })?;
+        let found = collect::search(self.graph.as_ref(), filter, limit)?;
+        let total = found.total;
+        let candidates = found
+            .names
+            .into_iter()
+            .enumerate()
+            .map(|(rank, name)| Candidate {
+                rank,
+                ..Candidate::new(name)
+            })
+            .collect();
+        let items = self.look_at(candidates, on, |_| true)?;
         let shown = items.len() as u64;
         let mut notes = Vec::new();
         if (1..total).contains(&shown) {
             notes.push(format!("These are {shown} of {total}. --limit shows more."));
+        }
+        if found.left_out > 0 {
+            notes.push(format!(
+                "Left out: {} lists, courses and the like.",
+                found.left_out
+            ));
         }
         Ok(Outcome {
             items,
@@ -620,14 +747,20 @@ pub fn arrange(items: &mut [Item], sort: Sort) {
         let first = match sort {
             Sort::Wanted => {
                 let votes: u64 = evidence.wishes.iter().map(|wish| wish.votes).sum();
-                (project.demand.asked() + votes, String::new())
+                // Where closeness counts, it counts before demand.
+                (
+                    u64::MAX - item.rank as u64,
+                    project.demand.asked() + votes,
+                    String::new(),
+                )
             }
-            Sort::Stars => (0, String::new()),
-            Sort::Used => (a_month(evidence), String::new()),
+            Sort::Stars => (0, 0, String::new()),
+            Sort::Used => (0, a_month(evidence), String::new()),
             Sort::New => {
                 let asked = project.ask.as_ref().and_then(|ask| ask.issue.as_ref());
                 let commit = project.last_by_person().map(|commit| &commit.day);
                 (
+                    0,
                     0,
                     asked
                         .map(|(day, _)| day)

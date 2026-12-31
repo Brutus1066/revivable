@@ -1,6 +1,6 @@
 //! The whole way from GitHub's answers to a verdict, with canned answers.
 
-use revivable::collect::assess;
+use revivable::collect::{Filter, assess};
 use revivable::github::{Answer, Graph};
 use revivable::name::Name;
 use revivable::verdict::{Decision, Verdict, decide};
@@ -23,6 +23,16 @@ impl Graph for Fake {
         }
         let data = if query.contains("p0:") {
             json!({ "p0": self.project })
+        } else if query.contains("w0:") {
+            // From 2008 until the year of the answer.
+            assert!(query.contains("y2008:") && query.contains("y2026:"));
+            assert!(!query.contains("y2027:"));
+            let years = (2008..=2026).map(|year| {
+                let count = u64::from(year == 2012) * 7 + u64::from(year == 2014);
+                (format!("y{year}"), json!({ "totalCount": count }))
+            });
+            let years: serde_json::Map<String, Value> = years.collect();
+            json!({ "w0": { "defaultBranchRef": { "target": years } } })
         } else if query.contains("same:") {
             json!({
                 "project": { "stars": { "nodes": [] }, "recent": { "nodes": [] } },
@@ -117,6 +127,23 @@ fn forks_need_their_own_commits() {
         let decision = run(&fake);
         assert_eq!((decision.verdict, decision.leads.len()), (verdict, leads));
     }
+}
+
+#[test]
+fn commits_by_year_begin_with_the_first() {
+    let name = Name::parse("old/tool").unwrap();
+    let years = |fake: &Fake| {
+        let found = assess(fake, std::slice::from_ref(&name), SINCE).unwrap();
+        found[0].as_ref().unwrap().project.years.clone()
+    };
+    let mut fake = fake();
+    let found = years(&fake);
+    assert_eq!(found.len(), 15);
+    assert_eq!(found[..3], [(2012, 7), (2013, 0), (2014, 1)]);
+    // The rest stands without them.
+    fake.fails_at = Some("w0:");
+    assert!(years(&fake).is_empty());
+    assert_eq!(run(&fake).verdict, Verdict::WorthALook);
 }
 
 #[test]
@@ -224,4 +251,42 @@ fn old_projects_are_found_by_words() {
     };
     assert_eq!(by("tbdev"), "\"tbdev\"");
     assert_eq!(by("private-tracker"), "private-tracker");
+}
+
+/// One page of results for any search.
+struct Page(Value);
+
+impl Graph for Page {
+    fn ask(&self, _: &str) -> Result<Answer, String> {
+        Ok(Answer {
+            data: json!({ "search": { "repositoryCount": 9, "nodes": self.0 } }),
+            problem: None,
+        })
+    }
+}
+
+#[test]
+fn a_search_prefers_what_a_project_says_about_itself() {
+    let node = |name: &str, about: &str| json!({ "nameWithOwner": name, "description": about });
+    let page = Page(json!([
+        node("a/awesome-torrents", "A list of torrent trackers"),
+        node("a/mentions", "A music player"),
+        node("a/tracker", "Torrent tracker"),
+    ]));
+    let search = |filter: Filter, limit| {
+        let found = revivable::collect::search(&page, &filter, limit).unwrap();
+        let names: Vec<String> = found.names.iter().map(Name::to_string).collect();
+        (names.join(" "), found.left_out, found.total)
+    };
+    let words = || Filter {
+        words: Some("torrent tracker".into()),
+        ..Filter::default()
+    };
+    assert_eq!(search(words(), 9), ("a/tracker a/mentions".into(), 1, 9));
+    assert_eq!(search(words(), 1).0, "a/tracker");
+    let raw = Filter {
+        raw: Some("torrent".into()),
+        ..Filter::default()
+    };
+    assert_eq!(search(raw, 9).0, "a/awesome-torrents a/mentions a/tracker");
 }

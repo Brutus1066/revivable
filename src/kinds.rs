@@ -320,6 +320,12 @@ pub fn file() -> Option<PathBuf> {
     if let Some(path) = set("REVIVABLE_KINDS") {
         return Some(path.into());
     }
+    Some(folder()?.join("kinds.toml"))
+}
+
+/// Where revivable keeps what is yours.
+pub fn folder() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|value: &OsString| !value.is_empty());
     let folder = if cfg!(windows) {
         PathBuf::from(set("APPDATA")?)
     } else if let Some(folder) = set("XDG_CONFIG_HOME").filter(|f| Path::new(f).is_absolute()) {
@@ -327,7 +333,7 @@ pub fn file() -> Option<PathBuf> {
     } else {
         PathBuf::from(set("HOME")?).join(".config")
     };
-    Some(folder.join("revivable").join("kinds.toml"))
+    Some(folder.join("revivable"))
 }
 
 pub const EXAMPLE: &str = r#"[irc]

@@ -26,7 +26,7 @@ const WORKERS: usize = 8;
 const RELATIVES_PER_QUERY: usize = 15;
 const MAX_RELATIVES: usize = 50;
 
-const README: &str = r#"
+pub(crate) const README: &str = r#"
   m0: object(expression: "HEAD:README.md") { ... on Blob { text } }
   m1: object(expression: "HEAD:readme.md") { ... on Blob { text } }
   m2: object(expression: "HEAD:README.rst") { ... on Blob { text } }
@@ -34,7 +34,7 @@ const README: &str = r#"
   m4: object(expression: "HEAD:Readme.md") { ... on Blob { text } }"#;
 
 /// A GraphQL string. JSON's escapes are valid there too.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     Value::from(text).to_string()
 }
 
@@ -109,26 +109,55 @@ impl Filter {
     }
 }
 
-/// The names of matching repositories, and how many there are in all.
-pub fn search(
-    graph: &dyn Graph,
-    filter: &Filter,
-    limit: usize,
-) -> Result<(Vec<Name>, u64), String> {
+/// What a search by words brought back.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub names: Vec<Name>,
+    /// How many match in all.
+    pub total: u64,
+    /// Lists of links, courses and the like that were left out.
+    pub left_out: usize,
+}
+
+/// The matching repositories. Those that say the words about themselves come
+/// before those that only mention them somewhere in a README.
+pub fn search(graph: &dyn Graph, filter: &Filter, limit: usize) -> Result<Found, String> {
     let query = format!(
-        "{{ search(type: REPOSITORY, first: {}, query: {}) {{
-           repositoryCount nodes {{ ... on Repository {{ nameWithOwner }} }}
+        "{{ search(type: REPOSITORY, first: 100, query: {}) {{
+           repositoryCount nodes {{ ... on Repository {{ nameWithOwner description
+             repositoryTopics(first: 20) {{ nodes {{ topic {{ name }} }} }} }} }}
          }} }}",
-        limit.min(100),
         quoted(&filter.query())
     );
     let answer = graph.ask(&query)?;
     if let Some(problem) = answer.problem {
         return Err(format!("the search failed: {problem}"));
     }
-    let found = &answer.data["search"];
-    let total = found["repositoryCount"].as_u64().unwrap_or(0);
-    Ok((names(&found["nodes"]), total))
+    let nodes = &answer.data["search"];
+    let mut found = Found {
+        total: nodes["repositoryCount"].as_u64().unwrap_or(0),
+        ..Found::default()
+    };
+    let words = filter.words.as_deref().unwrap_or("");
+    let mut only_mentioned = Vec::new();
+    for node in list(&nodes["nodes"]) {
+        let Some(name) = name(&node["nameWithOwner"]) else {
+            continue;
+        };
+        let about = node["description"].as_str().unwrap_or("");
+        let topics = topics_of(node);
+        // Whoever writes the query themselves gets all of it.
+        if filter.raw.is_none() && is_reading(&name.repo, about, &topics) {
+            found.left_out += 1;
+        } else if filter.raw.is_some() || is_about(words, &name.to_string(), about, &topics) {
+            found.names.push(name);
+        } else {
+            only_mentioned.push(name);
+        }
+    }
+    found.names.extend(only_mentioned);
+    found.names.truncate(limit);
+    Ok(found)
 }
 
 /// What a search over several kinds brought back.
@@ -376,7 +405,14 @@ fn projects(
         .enumerate()
         .map(|(i, name)| repository(&format!("p{i}"), name, &fields))
         .collect();
-    let answer = graph.ask(&format!("{{ {parts} }}"))?;
+    // At the same time, so that it costs no waiting.
+    let (answer, mut years) = std::thread::scope(|scope| {
+        let years = scope.spawn(|| commits_by_year(graph, batch, since));
+        let answer = graph.ask(&format!("{{ {parts} }}"));
+        (answer, years.join().unwrap_or_default())
+    });
+    let answer = answer?;
+    years.resize(batch.len(), Vec::new());
     let read = |(i, asked): (usize, &Name)| {
         let value = &answer.data[format!("p{i}")];
         if value.is_null() && answer.problem.is_none() {
@@ -384,6 +420,7 @@ fn projects(
         }
         let mut project = project(value, since);
         project.name.get_or_insert_with(|| asked.clone());
+        project.years.clone_from(&years[i]);
         Some(Evidence {
             project,
             problem: answer.problem.clone(),
@@ -391,6 +428,42 @@ fn projects(
         })
     };
     Ok(batch.iter().enumerate().map(read).collect())
+}
+
+/// GitHub itself began in 2008; older history came with an import.
+const FIRST_YEAR: u32 = 2008;
+
+/// How many commits each year brought, from the first year with any until this
+/// one. Nice to have, so what fails is left empty.
+fn commits_by_year(graph: &dyn Graph, batch: &[Name], since: &str) -> Vec<Vec<(u32, u64)>> {
+    let last = since[..4].parse().unwrap_or(FIRST_YEAR) + 1;
+    let years: String = (FIRST_YEAR..=last)
+        .map(|year| {
+            format!(
+                "y{year}: history(since: \"{year}-01-01T00:00:00Z\", \
+                 until: \"{year}-12-31T23:59:59Z\") {{ totalCount }} "
+            )
+        })
+        .collect();
+    let fields = format!("defaultBranchRef {{ target {{ ... on Commit {{ {years} }} }} }}");
+    let parts: String = batch
+        .iter()
+        .enumerate()
+        .map(|(i, name)| repository(&format!("w{i}"), name, &fields))
+        .collect();
+    let Ok(answer) = graph.ask(&format!("{{ {parts} }}")) else {
+        return Vec::new();
+    };
+    let read = |i: usize| {
+        let target = &answer.data[format!("w{i}")]["defaultBranchRef"]["target"];
+        let counts: Option<Vec<(u32, u64)>> = (FIRST_YEAR..=last)
+            .map(|year| Some((year, target[format!("y{year}")]["totalCount"].as_u64()?)))
+            .collect();
+        // A gap would look like a quiet year.
+        let counts = counts.unwrap_or_default();
+        counts.into_iter().skip_while(|(_, n)| *n == 0).collect()
+    };
+    (0..batch.len()).map(read).collect()
 }
 
 fn package_files() -> String {
@@ -460,6 +533,8 @@ fn project(value: &Value, since: &str) -> Project {
         setup: setup(value),
         parent: self::name(&value["parent"]["nameWithOwner"]),
         commits: commits(value),
+        // Asked for separately.
+        years: Vec::new(),
         has_more_commits: history["pageInfo"]["hasNextPage"]
             .as_bool()
             .unwrap_or(false),
@@ -470,7 +545,7 @@ fn project(value: &Value, since: &str) -> Project {
     }
 }
 
-fn topics_of(value: &Value) -> Vec<String> {
+pub(crate) fn topics_of(value: &Value) -> Vec<String> {
     list(&value["repositoryTopics"]["nodes"])
         .iter()
         .filter_map(|node| node["topic"]["name"].as_str())
@@ -531,17 +606,17 @@ fn setup(value: &Value) -> Setup {
     }
 }
 
-fn list(value: &Value) -> &[Value] {
+pub(crate) fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
-fn readme(value: &Value) -> &str {
+pub(crate) fn readme(value: &Value) -> &str {
     (0..5)
         .find_map(|i| value[format!("m{i}")]["text"].as_str())
         .unwrap_or("")
 }
 
-fn name(value: &Value) -> Option<Name> {
+pub(crate) fn name(value: &Value) -> Option<Name> {
     let (owner, repo) = value.as_str()?.split_once('/')?;
     Name::new(owner, repo)
 }

@@ -185,6 +185,11 @@ fn item(value: &Value, today: &str) -> Option<Item> {
         created: day(&value["created"]),
         people: value["contributors"].as_u64().unwrap_or(0),
         ask: ask(&value["owner_asks"]),
+        years: each(&value["commits_by_year"], |year| {
+            let number = u32::try_from(year["year"].as_u64()?).ok()?;
+            let is_year = (1970..2200).contains(&number);
+            is_year.then_some((number, year["commits"].as_u64()?))
+        }),
         commits: day(&last["day"])
             .map(|day| Commit {
                 sha: text(&last["sha"]).unwrap_or_default(),
@@ -233,6 +238,8 @@ fn item(value: &Value, today: &str) -> Option<Item> {
             leads: each(&value["leads"], relative),
         },
         tag: text(&value["found_under"]),
+        news: text(&value["since_kept"]),
+        rank: 0,
         today: today.into(),
     })
 }
@@ -251,7 +258,7 @@ mod tests {
         json!({
             "name": "ann/asks", "url": "https://github.com/ann/asks",
             "verdict": "owner_asks_for_a_maintainer", "reason": "The owner asks.",
-            "description": "Does things", "readme_opening": "It does things.", "aged": null, "found_under": "cli",
+            "description": "Does things", "readme_opening": "It does things.", "found_under": "cli", "since_kept": null,
             "aged": null, "website": "https://example.com", "topics": ["cli", "tool"],
             "last_year": { "issues": tally(3), "pull_requests": tally(20), "forks": tally(0) },
             "has": { "tests": true, "automatic_checks": false, "docker": true },
@@ -277,6 +284,7 @@ mod tests {
             "package": { "registry": "npm", "name": "@ann/asks",
                 "url": "https://www.npmjs.com/package/@ann/asks", "downloads": 1234,
                 "downloads_period": "month", "deprecated": null },
+            "commits_by_year": [{ "year": 2015, "commits": 8 }, { "year": 2016, "commits": 0 }],
             "created": "2015-01-01", "contributors": 3, "fully_read": true,
         })
     }

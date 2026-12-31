@@ -19,6 +19,10 @@ pub struct Item {
     /// Why it is in the list: a GitHub topic, or the package that led here.
     pub tag: Option<String>,
     pub today: String,
+    /// What changed since it was put on the shortlist.
+    pub news: Option<String>,
+    /// How close it is to what was asked for, 0 first.
+    pub rank: usize,
 }
 
 impl Item {
@@ -129,6 +133,12 @@ impl Item {
         parts.join(", ")
     }
 
+    /// Something changed since it was put on the shortlist.
+    pub fn has_news(&self) -> bool {
+        let news = self.news.as_deref();
+        news.is_some_and(|news| !news.starts_with(crate::kept::NO_NEWS))
+    }
+
     /// Without what could not be read, a zero would be a claim.
     pub fn is_read(&self) -> bool {
         self.evidence.project.last_by_person().is_some() || self.evidence.problem.is_none()
@@ -182,6 +192,7 @@ impl Item {
             "description": project.description,
             "readme_opening": project.opening,
             "found_under": self.tag,
+            "since_kept": self.news,
             "aged": self.aged(),
             "website": project.homepage,
             "topics": project.topics,
@@ -236,6 +247,9 @@ impl Item {
                 }),
                 "deprecated": usage.deprecated,
             })),
+            "commits_by_year": project.years.iter().map(|(year, count)| json!({
+                "year": year, "commits": count,
+            })).collect::<Vec<_>>(),
             "created": project.created,
             "contributors": project.people,
             "fully_read": self.evidence.problem.is_none(),
@@ -383,7 +397,7 @@ pub fn label(verdict: Verdict) -> &'static str {
     }
 }
 
-fn verdict_id(verdict: Verdict) -> String {
+pub fn verdict_id(verdict: Verdict) -> String {
     label(verdict).to_lowercase().replace(' ', "_")
 }
 
@@ -534,6 +548,8 @@ mod tests {
                 decision: decide(&evidence, "2025-12-08"),
                 evidence,
                 tag: None,
+                news: None,
+                rank: 0,
                 today: "2026-12-31".into(),
             }
             .aged()
@@ -581,6 +597,8 @@ mod tests {
             evidence,
             decision,
             tag: Some("crm".into()),
+            news: None,
+            rank: 0,
             today: "2026-12-08".into(),
         };
         let list = plain(&view::list(std::slice::from_ref(&item), &[], 100));

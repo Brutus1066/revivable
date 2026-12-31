@@ -7,7 +7,9 @@ use revivable::collect::Filter;
 use revivable::date::{today, years_before};
 use revivable::engine::{Engine, Event, Outcome, Request, Sort, surprise};
 use revivable::github::token;
+use revivable::kept::Shortlist;
 use revivable::kinds::{self, Kind};
+use revivable::like::Pulse;
 use revivable::mcp;
 use revivable::name::Name;
 use revivable::registry::Http;
@@ -40,6 +42,9 @@ const STYLES: Styles = Styles::styled()
   revivable find trackers -l php         old BitTorrent tracker code in PHP
   revivable find --surprise              a random corner of GitHub
   revivable check plietar/librespot      everything about one project
+  revivable like WhatCD/Gazelle          projects of the same sort
+  revivable keep WhatCD/Gazelle          put it on your shortlist
+  revivable keep                         the shortlist, and what changed
   revivable brief request/request        a plan for taking it over
   revivable deps .                       which of your dependencies went quiet
   revivable stars                        which of your stars went quiet"
@@ -71,6 +76,35 @@ enum Command {
         /// OWNER/NAME or its github.com address
         #[arg(required = true, num_args = 1..=50, value_parser = Name::parse)]
         repos: Vec<Name>,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Projects that say the same about themselves, dead or alive
+    Like {
+        /// OWNER/NAME or its github.com address
+        #[arg(value_parser = Name::parse)]
+        repo: Name,
+        /// Such as rust or "c++"
+        #[arg(short, long)]
+        language: Option<String>,
+        /// Only the living ones, or only the quiet ones
+        #[arg(long, value_enum, default_value_t)]
+        pulse: Pulse,
+        /// How many to check
+        #[arg(long, value_name = "N", default_value_t = 12,
+              value_parser = clap::value_parser!(u32).range(1..=60))]
+        limit: u32,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Your shortlist and what changed since; with names, puts them on it
+    Keep {
+        /// OWNER/NAME or its github.com address
+        #[arg(num_args = 0..=50, value_parser = Name::parse)]
+        repos: Vec<Name>,
+        /// Take them off the list instead
+        #[arg(long, requires = "repos")]
+        remove: bool,
         #[command(flatten)]
         output: Output,
     },
@@ -370,6 +404,26 @@ fn run(engine: Engine, command: Command) -> Shown {
             list(engine, &request, options.sort, &options.output)
         }
         Command::Check { repos, output } => check(engine, repos, &output),
+        Command::Like {
+            repo,
+            language,
+            pulse,
+            limit,
+            output,
+        } => {
+            let request = Request::Like {
+                name: repo,
+                language,
+                pulse,
+                limit: limit as usize,
+            };
+            list(engine, &request, Sort::Wanted, &output)
+        }
+        Command::Keep {
+            repos,
+            remove,
+            output,
+        } => keep(engine, repos, remove, &output),
         Command::Brief { repo } => {
             let outcome = ask(engine, &Request::Check(vec![repo.clone()]), Sort::Wanted)?;
             let item = outcome.items.first().ok_or_else(|| missing(&repo))?;
@@ -509,6 +563,43 @@ fn check(engine: &Engine, repos: Vec<Name>, output: &Output) -> Shown {
         ));
     }
     Ok((show(outcome, output), 0))
+}
+
+fn keep(engine: &Engine, repos: Vec<Name>, removes: bool, output: &Output) -> Shown {
+    let shortlist = Shortlist::usual()?;
+    if repos.is_empty() {
+        return list(engine, &Request::Kept(shortlist), Sort::Wanted, output);
+    }
+    let mut out = String::new();
+    if removes {
+        for repo in &repos {
+            let what = if shortlist.remove(&repo.to_string())? {
+                "taken off"
+            } else {
+                "was not on"
+            };
+            out += &format!("{repo} {what} your shortlist\n");
+        }
+        return Ok((out, 0));
+    }
+    let outcome = ask(engine, &Request::Check(repos.clone()), Sort::Wanted)?;
+    if outcome.items.is_empty() {
+        return Err(missing(&repos[0]));
+    }
+    for item in &outcome.items {
+        let what = if shortlist.add(item)? {
+            "is on your shortlist now"
+        } else {
+            "was on your shortlist already"
+        };
+        out += &format!("{} {what}\n", item.name());
+    }
+    let gone = repos.len().saturating_sub(outcome.items.len());
+    if gone > 0 {
+        out += &format!("{gone} of the {} were not found\n", repos.len());
+    }
+    out += &format!("It is kept in {}\n", shortlist.path().display());
+    Ok((out, u8::from(gone > 0)))
 }
 
 fn list(engine: &Engine, request: &Request, sort: Sort, output: &Output) -> Shown {

@@ -22,6 +22,10 @@ pub enum Role {
     Bad,
     Accent,
     Link,
+    /// From 0, cold, to 8, hot: how busy a year was.
+    Heat(u8),
+    /// A verdict, as a label with a background.
+    Badge(Verdict),
 }
 
 pub type Line = Vec<(Role, String)>;
@@ -64,7 +68,8 @@ fn signs() -> &'static Signs {
 pub fn role_of(verdict: Verdict) -> Role {
     match verdict {
         Verdict::OwnerAsks | Verdict::WorthALook => Role::Good,
-        Verdict::MovedOn | Verdict::StillActive => Role::Accent,
+        Verdict::MovedOn => Role::Link,
+        Verdict::StillActive => Role::Accent,
         Verdict::NoClearLicence | Verdict::Unclear => Role::Warn,
     }
 }
@@ -90,6 +95,9 @@ pub fn style(role: Role) -> Style {
         Role::Bad => color(AnsiColor::BrightRed),
         Role::Accent => color(AnsiColor::BrightCyan),
         Role::Link => color(AnsiColor::BrightBlue),
+        Role::Heat(0) => Style::new().dimmed(),
+        Role::Heat(_) => color(AnsiColor::BrightYellow),
+        Role::Badge(verdict) => style(role_of(verdict)).bold().invert(),
     }
 }
 
@@ -103,6 +111,118 @@ pub fn paint(lines: &[Line]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Eight heights, and how a year without commits looks.
+const BLOCKS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+const PLAIN_BLOCKS: [&str; 8] = [".", ":", ":", "-", "=", "+", "*", "#"];
+
+fn year_of(day: &str) -> u32 {
+    day.get(..4).and_then(|year| year.parse().ok()).unwrap_or(0)
+}
+
+/// A year this busy fills its column, however quiet the others were. Without
+/// it, a project with one commit in all would look like a busy one.
+const BUSY: u64 = 24;
+
+/// From 1 to `steps`; a year with a single commit is not an empty one.
+fn height(count: u64, most: u64, steps: u64) -> u64 {
+    if count == 0 {
+        0
+    } else {
+        (count.saturating_mul(steps) / most.max(BUSY)).clamp(1, steps)
+    }
+}
+
+/// One sign for each of the last `width` years, up to this one, so that lines
+/// under each other can be compared.
+pub fn life_line(item: &Item, width: usize) -> Line {
+    let years = &item.evidence.project.years;
+    let last = year_of(&item.today);
+    let first = last.saturating_sub(u32::try_from(width).unwrap_or(0)) + 1;
+    let shown = || {
+        years
+            .iter()
+            .filter(|(year, _)| (first..=last).contains(year))
+    };
+    let most = shown().map(|(_, count)| *count).max().unwrap_or(0);
+    let dot = if is_rich() { "·" } else { "_" };
+    (first..=last)
+        .map(|year| match shown().find(|(known, _)| *known == year) {
+            // Not born yet.
+            None => (Role::Plain, " ".to_string()),
+            Some((_, 0)) => (Role::Heat(0), dot.to_string()),
+            Some((_, count)) => {
+                let step = height(*count, most, 8);
+                let signs = if is_rich() { BLOCKS } else { PLAIN_BLOCKS };
+                let role = Role::Heat(u8::try_from(step.max(3)).unwrap_or(8));
+                (role, signs[step as usize - 1].to_string())
+            }
+        })
+        .collect()
+}
+
+/// Commits by year as columns, with the first, the busiest and the last year
+/// named.
+fn chart(out: &mut Writer, item: &Item) {
+    const ROWS: u64 = 5;
+    let last = year_of(&item.today);
+    let years: Vec<(u32, u64)> = item
+        .evidence
+        .project
+        .years
+        .iter()
+        .copied()
+        .filter(|(year, _)| *year <= last)
+        .collect();
+    let room = out.width.saturating_sub(4);
+    // Two columns say nothing that words do not.
+    if years.len() < 3 || years.len() > room {
+        return;
+    }
+    let Some((busiest, most)) = years.iter().copied().max_by_key(|(_, count)| *count) else {
+        return;
+    };
+    out.heading("Its life, commits by year");
+    let column = (room / years.len()).clamp(1, 4);
+    let bar = column.saturating_sub(1).max(1);
+    let signs = if is_rich() { BLOCKS } else { PLAIN_BLOCKS };
+    for row in (0..ROWS).rev() {
+        let mut line = vec![(Role::Plain, "    ".to_string())];
+        for (_, count) in &years {
+            let all = height(*count, most, ROWS * 8);
+            let here = all.saturating_sub(row * 8).min(8);
+            let heat = u8::try_from(height(*count, most, 8).max(3)).unwrap_or(8);
+            let (role, sign) = match here {
+                0 if row == 0 => (Role::Heat(0), if is_rich() { "·" } else { "_" }),
+                0 => (Role::Plain, " "),
+                n if is_rich() => (Role::Heat(heat), signs[n as usize - 1]),
+                _ => (Role::Heat(heat), "#"),
+            };
+            line.push((role, sign.repeat(bar)));
+            line.push((Role::Plain, " ".repeat(column - bar)));
+        }
+        out.lines.push(line);
+    }
+    let mut axis = String::new();
+    for (i, (year, _)) in years.iter().enumerate() {
+        let at = i * column;
+        let is_named = i == 0 || *year == last || *year == busiest;
+        let is_free = axis.is_empty() || at > axis.len();
+        // The last year always has its place, so it wins over the busiest.
+        let is_clear = *year == last || i == 0 || at + 5 <= (years.len() - 1) * column;
+        if is_named && is_free && is_clear {
+            let _ = write!(axis, "{:at$}{year}", "", at = at - axis.len());
+        }
+    }
+    out.lines.push(vec![(Role::Quiet, format!("    {axis}"))]);
+    out.wrap(
+        4,
+        &[(
+            Role::Quiet,
+            &format!("busiest in {busiest}, with {}", count(most, "commit")),
+        )],
+    );
 }
 
 /// 2466 as "2,466", 58392992 as "58.4M".
@@ -276,6 +396,9 @@ fn card(out: &mut Writer, item: &Item, number: usize) {
     if !about.is_empty() {
         out.wrap(6, &[(Role::Plain, &shorten(&about, 170))]);
     }
+    if let Some(news) = &item.news {
+        out.wrap(6, &[(Role::Accent, news)]);
+    }
     if let Some(ask) = &project.ask {
         let place = match &ask.issue {
             Some((day, number)) => format!("  issue #{number}, {day}"),
@@ -305,6 +428,12 @@ fn card(out: &mut Writer, item: &Item, number: usize) {
                 (Role::Quiet, &facts),
             ],
         );
+        if !item.evidence.project.years.is_empty() {
+            let mut line = vec![(Role::Quiet, "      life ".to_string())];
+            line.extend(life_line(item, 16));
+            line.push((Role::Quiet, format!(" {}", year_of(&item.today))));
+            out.lines.push(line);
+        }
         let demand = format!("last year: {}", item.demand());
         out.wrap(6, &[(Role::Quiet, &demand)]);
     }
@@ -400,8 +529,13 @@ pub fn detail(item: &Item, width: usize) -> Vec<Line> {
     let verdict = item.decision.verdict;
     let stars = format!("   {} {}", sign.star, short_number(project.stars));
     out.wrap(2, &[(Role::Strong, &item.name()), (Role::Warn, &stars)]);
-    let label = format!("{} {}", sign.block, report::label(verdict).to_uppercase());
-    out.wrap(2, &[(role_of(verdict), &label)]);
+    out.lines.push(vec![
+        (Role::Plain, "  ".into()),
+        (
+            Role::Badge(verdict),
+            format!(" {} ", report::label(verdict)),
+        ),
+    ]);
     out.wrap(2, &[(Role::Plain, &item.decision.reason)]);
     let about = project.about();
     if !about.is_empty() {
@@ -412,7 +546,13 @@ pub fn detail(item: &Item, width: usize) -> Vec<Line> {
     if let Some(site) = &project.homepage {
         out.link(2, "", site);
     }
-
+    if let Some(tag) = &item.tag {
+        out.wrap(2, &[(Role::Quiet, "listed for "), (Role::Accent, tag)]);
+    }
+    if let Some(news) = &item.news {
+        out.wrap(2, &[(Role::Accent, news)]);
+    }
+    chart(&mut out, item);
     if project.ask.is_some() || evidence.owner_seen.is_some() || project.notice.is_some() {
         out.heading("The owner");
         if let Some(ask) = &project.ask {
@@ -570,6 +710,7 @@ fn relatives(out: &mut Writer, title: &str, list: &[Relative]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::verdict::{Evidence, Project, decide};
 
     #[test]
     fn numbers() {
@@ -584,6 +725,62 @@ mod tests {
             (1_234_000_000, "1.2B"),
         ] {
             assert_eq!(short_number(n), text);
+        }
+    }
+
+    fn with_years(years: &[(u32, u64)]) -> Item {
+        let evidence = Evidence {
+            project: Project {
+                years: years.to_vec(),
+                ..Project::default()
+            },
+            ..Evidence::default()
+        };
+        Item {
+            decision: decide(&evidence, "2025-12-31"),
+            evidence,
+            tag: None,
+            news: None,
+            rank: 0,
+            today: "2026-12-31".into(),
+        }
+    }
+
+    #[test]
+    fn a_life_in_signs() {
+        let text = |item: &Item, width| {
+            let line = life_line(item, width);
+            line.into_iter().map(|(_, sign)| sign).collect::<String>()
+        };
+        let item = with_years(&[(2022, 1), (2023, 800), (2024, 400), (2025, 0), (2026, 0)]);
+        // Nothing before it began, and a single commit is still a sign.
+        assert_eq!(text(&item, 7), "  .#-__");
+        assert_eq!(text(&item, 3), "#__");
+        assert_eq!(text(&with_years(&[]), 3), "   ");
+        // A year nobody can have: left out, and no crash.
+        assert_eq!(text(&with_years(&[(2199, u64::MAX)]), 2), "  ");
+
+        let mut out = Writer::new(60);
+        chart(&mut out, &item);
+        let lines: Vec<String> = out
+            .lines
+            .iter()
+            .map(|line| line.iter().map(|(_, text)| text.as_str()).collect())
+            .collect();
+        assert!(lines.iter().any(|line| line.trim() == "###"), "{lines:?}");
+        assert!(
+            lines
+                .last()
+                .unwrap()
+                .contains("busiest in 2023, with 800 commits")
+        );
+        let axis = &lines[lines.len() - 2];
+        assert!(axis.contains("2022") && axis.contains("2026"), "{axis}");
+        // Too narrow or too short a life: nothing instead of something broken.
+        for years in [&[(2025, 1), (2026, 1)][..], &[]] {
+            let mut out = Writer::new(60);
+            chart(&mut out, &with_years(years));
+            assert!(out.lines.is_empty());
         }
     }
 

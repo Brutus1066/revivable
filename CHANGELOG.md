@@ -5,10 +5,15 @@
 - New kinds for `find`: `trackers` (code for BitTorrent trackers and their websites), `torrents` (clients, libraries, search and streaming) and `seedbox` (autodl, RSS, rTorrent and Deluge add-ons, Sonarr and friends).
 - New: these kinds also search names and descriptions, because projects given up before 2017 have no GitHub topics. Each kind has its own fewest stars.
 - New: your own kinds, in a small file. `revivable kinds` shows what every kind searches and where that file goes.
+- New: `revivable like OWNER/NAME`, and `m` in the full-screen view: projects that share topics and words with a given one, with what they share. AI tools get it as `like`.
+- New: a shortlist. `revivable keep`, or `f`, remembers a project, and later says what changed: a new answer, new commits, more stars, archived or renamed.
+- New: commits by year, as a line for every project in a list and a chart for an open one. Counting them adds one or two seconds to a list.
+- New look for the full-screen view, with four colour themes. `t` changes them.
+- Changed: `search` shows projects that say the words about themselves before those that only mention them in the README, and leaves out link lists and courses. `--raw` still gives everything.
 - New: a project without a description is introduced by the first sentence of its README.
 - New: a note when PHP code is from before PHP 7 or PHP 8, or Python code from the time of Python 2. The takeover plan says how to try old websites safely.
 - The full-screen view shows what a kind searches before you start, and `l` sets the language there too.
-- JSON has new fields: `readme_opening` and `aged`. `found_under` can now be words in quotes. None were removed or renamed.
+- JSON has new fields: `readme_opening`, `aged`, `commits_by_year` and `since_kept`. `found_under` can now be words in quotes. None were removed or renamed.
 
 ## 2.1.0 - 2026-12-24
 

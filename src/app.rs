@@ -5,7 +5,7 @@ use crate::brief::brief;
 use crate::collect::Filter;
 use crate::date::years_before;
 use crate::engine::{Engine, Event, Outcome, Request, Sort, arrange, surprise};
-use crate::kinds::{KINDS, Kind};
+use crate::kinds::{self, Kind};
 use crate::name::Name;
 use crate::report::{self, Item, clean};
 use crate::verdict::Verdict;
@@ -16,7 +16,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -53,8 +53,8 @@ const CHOICES: [(Choice, &str, &str, &str); 8] = [
         Choice::Kinds,
         "Quiet projects by kind",
         "Nothing pushed for three years, yet people still star, use or ask for them. Pick one kind \
-         or several, from OSINT to games.",
-        "revivable find games media",
+         or several, from old torrent trackers to games.",
+        "revivable find trackers seedbox",
     ),
     (
         Choice::Surprise,
@@ -152,7 +152,7 @@ pub struct App {
     screen: Screen,
     choice: usize,
     kind: usize,
-    chosen: [bool; KINDS.len()],
+    chosen: Vec<bool>,
     wants_active: bool,
     language: Option<String>,
     input: Option<Input>,
@@ -198,7 +198,7 @@ impl App {
             screen: Screen::Home,
             choice: 0,
             kind: 0,
-            chosen: [false; KINDS.len()],
+            chosen: vec![false; kinds::all().len()],
             wants_active: false,
             language: None,
             input: None,
@@ -313,6 +313,7 @@ impl App {
         let request = Request::Find {
             kinds,
             filter,
+            min_stars: None,
             skip,
             limit: PAGE,
         };
@@ -350,7 +351,8 @@ impl App {
             }
             Choice::Surprise => {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH);
-                let (kinds, skip) = surprise(KINDS, now.map_or(1, |now| now.as_nanos() as u64));
+                let (kinds, skip) =
+                    surprise(kinds::all(), now.map_or(1, |now| now.as_nanos() as u64));
                 self.wants_active = false;
                 self.find(kinds, skip);
             }
@@ -479,12 +481,7 @@ impl App {
                 self.choice = (self.choice + 1).min(CHOICES.len() - 1)
             }
             KeyCode::Enter | KeyCode::Right => self.choose(),
-            KeyCode::Char('l') => {
-                self.input = Some(Input {
-                    purpose: Purpose::Language,
-                    text: self.language.clone().unwrap_or_default(),
-                });
-            }
+            KeyCode::Char('l') => self.ask_language(),
             KeyCode::Char(c) => {
                 let number = c.to_digit(10).and_then(|n| (n as usize).checked_sub(1));
                 if let Some(number) = number.filter(|n| *n < CHOICES.len()) {
@@ -496,19 +493,29 @@ impl App {
         }
     }
 
+    fn ask_language(&mut self) {
+        self.input = Some(Input {
+            purpose: Purpose::Language,
+            text: self.language.clone().unwrap_or_default(),
+        });
+    }
+
     fn press_kinds(&mut self, code: KeyCode) {
         match code {
             KeyCode::Up | KeyCode::Char('k') => self.kind = self.kind.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => self.kind = (self.kind + 1).min(KINDS.len() - 1),
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.kind = (self.kind + 1).min(kinds::all().len() - 1)
+            }
             KeyCode::Char(' ') => self.chosen[self.kind] = !self.chosen[self.kind],
+            KeyCode::Char('l') => self.ask_language(),
             KeyCode::Enter => {
-                let marked = KINDS
+                let marked = kinds::all()
                     .iter()
-                    .zip(self.chosen)
-                    .filter(|(_, is_chosen)| *is_chosen);
+                    .zip(&self.chosen)
+                    .filter(|(_, is_chosen)| **is_chosen);
                 let mut kinds: Vec<&'static Kind> = marked.map(|(kind, _)| kind).collect();
                 if kinds.is_empty() {
-                    kinds.push(&KINDS[self.kind]);
+                    kinds.push(&kinds::all()[self.kind]);
                 }
                 self.find(kinds, 0);
             }
@@ -739,6 +746,7 @@ impl App {
             Screen::Kinds => &[
                 ("enter", "go"),
                 ("space", "mark"),
+                ("l", "language"),
                 ("esc", "back"),
                 ("?", "keys"),
                 ("q", "quit"),
@@ -850,34 +858,34 @@ impl App {
     }
 
     fn draw_kinds(&self, frame: &mut Frame, area: Rect) {
-        let height = usize::from(area.height.saturating_sub(2)).max(1);
+        let all = kinds::all();
+        let width = all.iter().map(|kind| kind.name.len()).max().unwrap_or(0) + 2;
+        let (left, right) = Self::columns(area, u16::try_from(width).unwrap_or(22) + 24, 44);
+        let height = usize::from(left.height.saturating_sub(2)).max(1);
         let first = (self.kind + 1).saturating_sub(height);
-        let rows = KINDS
+        let rows = all
             .iter()
             .enumerate()
             .skip(first)
             .take(height)
             .map(|(i, kind)| {
                 let is_selected = i == self.kind;
-                let mark = if self.chosen[i] { "[x] " } else { "[ ] " };
+                let is_chosen = self.chosen[i];
+                let mark = if is_chosen { "[x] " } else { "[ ] " };
                 let role = if is_selected {
                     Role::Strong
                 } else {
                     Role::Plain
                 };
-                Line::from(vec![
+                let mut line = vec![
                     self.marker(is_selected),
-                    self.span(
-                        if self.chosen[i] {
-                            Role::Good
-                        } else {
-                            Role::Quiet
-                        },
-                        mark,
-                    ),
-                    self.span(role, format!("{:<12}", kind.name)),
-                    self.span(Role::Quiet, kind.about),
-                ])
+                    self.span(if is_chosen { Role::Good } else { Role::Quiet }, mark),
+                    self.span(role, format!("{:<width$}", kind.name)),
+                ];
+                if right.is_none() {
+                    line.push(self.span(Role::Quiet, kind.about));
+                }
+                Line::from(line)
             });
         let title = if self.wants_active {
             "Living projects: which kinds?"
@@ -885,7 +893,47 @@ impl App {
             "Quiet projects: which kinds?"
         };
         let list = Paragraph::new(rows.collect::<Vec<_>>()).block(self.block(title, true));
-        frame.render_widget(list, area);
+        frame.render_widget(list, left);
+        let Some(right) = right else {
+            return;
+        };
+        let kind = &all[self.kind];
+        let mut lines = vec![Line::default(), Line::from(kind.about), Line::default()];
+        for (label, searches) in [("GitHub topics", kind.topics), ("Words", kind.words)] {
+            if !searches.is_empty() {
+                lines.push(Line::from(self.span(Role::Quiet, label)));
+                lines.push(Line::from(searches.join(", ")));
+                lines.push(Line::default());
+            }
+        }
+        let marked: Vec<&str> = all
+            .iter()
+            .zip(&self.chosen)
+            .filter(|(_, is_chosen)| **is_chosen)
+            .map(|(kind, _)| kind.name)
+            .collect();
+        let names = if marked.is_empty() {
+            kind.name.to_string()
+        } else {
+            marked.join(" ")
+        };
+        let active = if self.wants_active { " --active" } else { "" };
+        let command = format!("revivable find {names}{}{active}", self.language_option());
+        lines.push(Line::from(self.span(Role::Quiet, "The same as a command")));
+        lines.push(Line::from(vec![
+            self.span(Role::Quiet, "$ "),
+            self.span(Role::Accent, command),
+        ]));
+        lines.push(Line::default());
+        lines.push(Line::from(
+            self.span(Role::Quiet, "Your own kinds: revivable kinds shows how."),
+        ));
+        frame.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .block(self.block(kind.name, false).padding(Padding::horizontal(1))),
+            right,
+        );
     }
 
     fn draw_results(&mut self, frame: &mut Frame, area: Rect) {
@@ -1351,6 +1399,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_kind_shows_what_it_searches() {
+        let mut app = app();
+        press(&mut app, "2");
+        let at = kinds::all().iter().position(|kind| kind.name == "trackers");
+        for _ in 0..at.unwrap() {
+            press(&mut app, "j");
+        }
+        press(&mut app, " lphp\n");
+        let text = screen(&mut app, 120, 34);
+        for part in [
+            "[x] trackers",
+            "tbdev",
+            "revivable find trackers --language php",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        // The last kinds can be reached in a small window too.
+        press(&mut app, &"j".repeat(50));
+        let last = kinds::all().last().unwrap().name;
+        assert!(screen(&mut app, 60, 12).contains(last));
     }
 
     #[test]

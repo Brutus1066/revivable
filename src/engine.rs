@@ -33,6 +33,8 @@ pub enum Request {
     Find {
         kinds: Vec<&'static Kind>,
         filter: Filter,
+        /// Instead of the number each kind has.
+        min_stars: Option<u64>,
         skip: usize,
         limit: usize,
     },
@@ -223,9 +225,10 @@ impl Engine {
             Request::Find {
                 kinds,
                 filter,
+                min_stars,
                 skip,
                 limit,
-            } => self.find(kinds, filter, *skip, *limit, on),
+            } => self.find(kinds, filter, *min_stars, *skip, *limit, on),
             Request::Search { filter, limit } => self.search(filter, *limit, on),
             Request::Wanted {
                 filter,
@@ -315,17 +318,19 @@ impl Engine {
         &self,
         kinds: &[&'static Kind],
         filter: &Filter,
+        min_stars: Option<u64>,
         skip: usize,
         limit: usize,
         on: Listener,
     ) -> Result<Outcome, String> {
-        let mixed = collect::search_kinds(self.graph.as_ref(), kinds, filter, skip + limit)?;
+        let graph = self.graph.as_ref();
+        let mixed = collect::search_kinds(graph, kinds, filter, min_stars, skip + limit)?;
         let found: Vec<Candidate> = mixed
             .found
             .into_iter()
             .skip(skip)
-            .map(|(name, topic)| Candidate {
-                tag: Some(topic.into()),
+            .map(|(name, found_by)| Candidate {
+                tag: Some(found_by),
                 ..Candidate::new(name)
             })
             .collect();
@@ -334,7 +339,12 @@ impl Engine {
         let mut notes = Vec::new();
         if !items.is_empty() {
             let topics: usize = kinds.iter().map(|kind| kind.topics.len()).sum();
-            let mut note = format!("A mix from {topics} GitHub topics.");
+            let words: usize = kinds.iter().map(|kind| kind.words.len()).sum();
+            let mut note = format!("A mix from {topics} GitHub topics");
+            if words > 0 {
+                note += &format!(" and {words} searches by words");
+            }
+            note += ".";
             if mixed.left_out > 0 {
                 note += &format!(" Left out: {} lists, courses and the like.", mixed.left_out);
             }
@@ -648,13 +658,13 @@ pub fn surprise(kinds: &'static [Kind], seed: u64) -> (Vec<&'static Kind>, usize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kinds::KINDS;
+    use crate::kinds::all;
 
     #[test]
     fn surprises_are_valid_and_differ() {
         let mut seen = std::collections::HashSet::new();
         for seed in 0..200 {
-            let (kinds, skip) = surprise(KINDS, seed * 7919);
+            let (kinds, skip) = surprise(all(), seed * 7919);
             assert_eq!(kinds.len(), 3);
             assert!(kinds[0] != kinds[1] && kinds[1] != kinds[2] && kinds[0] != kinds[2]);
             assert!(skip < 40);

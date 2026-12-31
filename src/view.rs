@@ -272,8 +272,9 @@ fn card(out: &mut Writer, item: &Item, number: usize) {
         (Role::Plain, " ".repeat(gap)),
         (Role::Warn, stars),
     ]);
-    if !project.description.is_empty() {
-        out.wrap(6, &[(Role::Plain, &shorten(&project.description, 160))]);
+    let about = project.about();
+    if !about.is_empty() {
+        out.wrap(6, &[(Role::Plain, &shorten(&about, 170))]);
     }
     if let Some(ask) = &project.ask {
         let place = match &ask.issue {
@@ -402,9 +403,10 @@ pub fn detail(item: &Item, width: usize) -> Vec<Line> {
     let label = format!("{} {}", sign.block, report::label(verdict).to_uppercase());
     out.wrap(2, &[(role_of(verdict), &label)]);
     out.wrap(2, &[(Role::Plain, &item.decision.reason)]);
-    if !project.description.is_empty() {
+    let about = project.about();
+    if !about.is_empty() {
         out.blank();
-        out.wrap(2, &[(Role::Plain, &project.description)]);
+        out.wrap(2, &[(Role::Plain, &about)]);
     }
     out.link(2, "", &item.url());
     if let Some(site) = &project.homepage {
@@ -464,6 +466,9 @@ pub fn detail(item: &Item, width: usize) -> Vec<Line> {
     }
     let facts = [item.language(), item.size()].join(sign.dot);
     out.row("facts", &[(Role::Plain, &facts)]);
+    if let Some(aged) = item.aged() {
+        out.row("age", &[(Role::Warn, aged)]);
+    }
     let licence = match licence::meaning(item.licence()) {
         Some(meaning) => format!("{}: {meaning}", item.licence()),
         None => item.licence().to_string(),

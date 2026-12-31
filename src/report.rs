@@ -38,6 +38,23 @@ impl Item {
         Some(&commit.day)
     }
 
+    /// What the age of the code means for its language, when that is certain enough to say.
+    pub fn aged(&self) -> Option<&'static str> {
+        let day = self.last_day()?;
+        match self.evidence.project.language.as_deref()? {
+            "PHP" if day < "2015-12-03" => {
+                Some("older than PHP 7 of 2015, which removed the mysql_ functions of that time")
+            }
+            "PHP" if day < "2020-11-26" => {
+                Some("older than PHP 8 of 2020, so expect changes before it runs")
+            }
+            "Python" if day < "2015-01-01" => {
+                Some("from the time of Python 2, which ended in 2020, so it may need changes")
+            }
+            _ => None,
+        }
+    }
+
     pub fn last_commit(&self) -> String {
         let project = &self.evidence.project;
         match (project.last_by_person(), project.commits.last()) {
@@ -163,7 +180,9 @@ impl Item {
             "verdict": verdict_id(self.decision.verdict),
             "reason": self.decision.reason,
             "description": project.description,
+            "readme_opening": project.opening,
             "found_under": self.tag,
+            "aged": self.aged(),
             "website": project.homepage,
             "topics": project.topics,
             "last_year": {
@@ -231,8 +250,9 @@ impl Item {
             label(self.decision.verdict),
             escape(&self.decision.reason)
         );
-        if !project.description.is_empty() {
-            let _ = writeln!(out, "{}\n", escape(&project.description));
+        let about = project.about();
+        if !about.is_empty() {
+            let _ = writeln!(out, "{}\n", escape(&about));
         }
         if let Some(ask) = &project.ask {
             let place = match &ask.issue {
@@ -333,7 +353,7 @@ pub fn table(items: &[Item]) -> String {
             }
             None => escape(&item.decision.reason),
         };
-        let about = escape(&shorten(&project.description, 110));
+        let about = escape(&shorten(&project.about(), 110));
         let _ = writeln!(
             out,
             "| [{}]({})<br>{about} | {} | {} | {used} | {what} |",
@@ -490,6 +510,44 @@ mod tests {
     fn plain(lines: &[view::Line]) -> String {
         let text = |line: &view::Line| line.iter().map(|(_, text)| text.as_str()).collect();
         lines.iter().map(text).collect::<Vec<String>>().join("\n")
+    }
+
+    #[test]
+    fn says_what_the_age_of_code_means() {
+        use crate::verdict::{Commit, Project, decide};
+        let aged = |language: &str, day: &str| {
+            let commit = Commit {
+                sha: "a".into(),
+                day: day.into(),
+                title: "t".into(),
+                is_bot: false,
+            };
+            let evidence = Evidence {
+                project: Project {
+                    language: Some(language.into()),
+                    commits: vec![commit],
+                    ..Project::default()
+                },
+                ..Evidence::default()
+            };
+            Item {
+                decision: decide(&evidence, "2025-12-08"),
+                evidence,
+                tag: None,
+                today: "2026-12-31".into(),
+            }
+            .aged()
+        };
+        assert!(aged("PHP", "2013-05-01").unwrap().contains("PHP 7"));
+        assert!(aged("PHP", "2016-05-01").unwrap().contains("PHP 8"));
+        assert!(aged("Python", "2012-05-01").unwrap().contains("Python 2"));
+        for (language, day) in [
+            ("PHP", "2022-01-01"),
+            ("Python", "2016-01-01"),
+            ("C++", "2009-01-01"),
+        ] {
+            assert_eq!(aged(language, day), None);
+        }
     }
 
     #[test]

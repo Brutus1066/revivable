@@ -1,6 +1,6 @@
 [package]
 name = "revivable"
-version = "2.1.0"
+version = "2.2.0"
 authors = ["LAZYFROG"]
 edition = "2024"
 rust-version = "1.89"
@@ -8,7 +8,7 @@ description = "Find open-source projects that need a new maintainer: owners who 
 repository = "https://github.com/Brutus1066/revivable"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-keywords = ["github", "maintainer", "abandoned", "tui", "open-source"]
+keywords = ["github", "maintainer", "abandoned", "tui", "torrent"]
 categories = ["command-line-utilities", "development-tools"]
 include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE-*"]
 
@@ -17,6 +17,7 @@ anstream = "1.0.1"
 anstyle = "1.0.15"
 clap = { version = "4.6.10", features = ["derive"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 unicode-width = "0.2"

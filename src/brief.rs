@@ -29,8 +29,9 @@ pub fn brief(item: &Item) -> String {
     let repo = project.name.as_ref().map_or("", |n| n.repo.as_str());
     let _ = writeln!(out, "# Reviving {name}\n");
     let _ = writeln!(out, "{url}, looked at on {} with revivable.\n", item.today);
-    if !project.description.is_empty() {
-        let _ = writeln!(out, "> {}\n", escape(&project.description));
+    let about = project.about();
+    if !about.is_empty() {
+        let _ = writeln!(out, "> {}\n", escape(&about));
     }
     let _ = writeln!(
         out,
@@ -178,6 +179,18 @@ pub fn brief(item: &Item) -> String {
             "Build and test it unchanged first, usually `{build}` and `{test}`, and write down what fails."
         )),
         None => steps.push("Build it unchanged first, following its README, and write down what fails.".into()),
+    }
+    if let Some(aged) = item.aged() {
+        steps.push(format!(
+            "The code is {aged}. Try it on your own computer or in a container."
+        ));
+    }
+    if project.language.as_deref() == Some("PHP") {
+        steps.push(
+            "If it is a website, keep it off the internet until you have checked every database query, \
+             upload and password. Old PHP sites often have known holes, so search for reported ones too."
+                .into(),
+        );
     }
     if !tests {
         steps.push("No tests folder was found. Before changing anything, write tests for what it does today.".into());

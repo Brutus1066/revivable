@@ -163,6 +163,7 @@ fn item(value: &Value, today: &str) -> Option<Item> {
     let project = Project {
         name: Some(name(&value["name"])?),
         description: text(&value["description"]).unwrap_or_default(),
+        opening: text(&value["readme_opening"]),
         stars: value["stars"].as_u64()?,
         open_issues: value["open_issues"].as_u64().unwrap_or(0),
         size_kb: value["size_kb"].as_u64().unwrap_or(0),
@@ -250,8 +251,8 @@ mod tests {
         json!({
             "name": "ann/asks", "url": "https://github.com/ann/asks",
             "verdict": "owner_asks_for_a_maintainer", "reason": "The owner asks.",
-            "description": "Does things", "found_under": "cli",
-            "website": "https://example.com", "topics": ["cli", "tool"],
+            "description": "Does things", "readme_opening": "It does things.", "aged": null, "found_under": "cli",
+            "aged": null, "website": "https://example.com", "topics": ["cli", "tool"],
             "last_year": { "issues": tally(3), "pull_requests": tally(20), "forks": tally(0) },
             "has": { "tests": true, "automatic_checks": false, "docker": true },
             "stars": 500, "open_issues": 7, "language": "C++", "size_kb": 900,

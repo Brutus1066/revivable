@@ -355,6 +355,24 @@ fn blocks(readme: &str) -> Vec<String> {
     blocks
 }
 
+/// The first real sentence near the top, for projects without a description.
+pub fn opening(readme: &str) -> Option<String> {
+    blocks(readme).iter().take(6).find_map(|block| {
+        // Without the heading, and without lists, tables, underlines and pictures.
+        let is_text = |line: &&str| {
+            !line.starts_with(['#', '|', '-', '=', '*', '+', '!', '['])
+                && line.split_whitespace().any(|word| !is_mark(word))
+        };
+        let lines: Vec<&str> = block.lines().map(str::trim).filter(is_text).collect();
+        let text = tidy(&lines.join("\n"));
+        let first = sentences(&text).into_iter().next()?;
+        let words = first.split(' ').filter(|w| w.contains(char::is_alphabetic));
+        // Chinese and Japanese do not put spaces between words.
+        let is_long = words.count() >= 5 || first.chars().filter(|c| *c > '\u{2e7f}').count() >= 10;
+        is_long.then(|| shorten(first, 160))
+    })
+}
+
 /// Lower case, single spaces, no Markdown marks.
 fn simplify(text: &str) -> String {
     let text: String = text
@@ -499,6 +517,31 @@ mod tests {
         let notice = find(text, &own())?;
         let names = notice.moved_to.iter().map(Name::to_string).collect();
         Some((names, notice.moved_away))
+    }
+
+    #[test]
+    fn a_readme_introduces_itself() {
+        let gazelle = "# Gazelle\nGazelle is a web framework geared towards private BitTorrent \
+                       trackers. Although naturally focusing on music, it can do more.\n\n## Needs\n* Nginx";
+        assert_eq!(
+            opening(gazelle).unwrap(),
+            "Gazelle is a web framework geared towards private BitTorrent trackers."
+        );
+        let late = "[![build](x)](y)\n\nTool\n====\n\n- one thing that it does well\n\nA small [tracker](z) written in *plain* PHP";
+        assert_eq!(
+            opening(late).unwrap(),
+            "A small tracker written in plain PHP"
+        );
+        assert!(opening("# \u{66f4}\u{597d}\n\u{8fd9}\u{662f}\u{4e00}\u{4e2a}\u{4e2a}\u{4eba}\u{6d4b}\u{8bd5}\u{9879}\u{76ee}\u{5427}").is_some());
+        for nothing in [
+            "",
+            "# Name",
+            "Install me",
+            "```\na b c d e f g\n```",
+            "| a | b | c | d | e | f |",
+        ] {
+            assert_eq!(opening(nothing), None, "{nothing}");
+        }
     }
 
     #[test]

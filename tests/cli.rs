@@ -69,3 +69,48 @@ fn a_list_from_a_file_needs_no_login() {
     let text = String::from_utf8(empty.stdout).unwrap();
     assert!(text.contains("From the list of 2026-12-21"), "{text}");
 }
+
+#[test]
+fn your_own_kinds_come_from_a_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("kinds.toml");
+    let with_file = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_revivable"))
+            .args(args)
+            .env("REVIVABLE_KINDS", &file)
+            .env("GH_TOKEN", "")
+            .env("GITHUB_TOKEN", "")
+            .env("PATH", "")
+            .output()
+            .unwrap()
+    };
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    let none = text(with_file(&["kinds"]).stdout);
+    assert!(
+        none.contains("trackers: ") && none.contains("make "),
+        "{none}"
+    );
+
+    std::fs::write(&file, "[irc]\ntopics = [\"irc-bot\"]\n").unwrap();
+    let mine = text(with_file(&["kinds"]).stdout);
+    assert!(
+        mine.contains("irc: your own (50 stars or more)\n  topics  irc-bot"),
+        "{mine}"
+    );
+    assert!(text(with_file(&["find", "--help"]).stdout).contains("your own"));
+    // Known, so the only thing missing is the login.
+    assert!(text(with_file(&["find", "irc"]).stderr).contains("gh auth login"));
+
+    std::fs::write(&file, "[irc]\ntopisc = []\n").unwrap();
+    for args in [&["kinds"][..], &["find"], &["find", "irc"], &["mcp"]] {
+        let output = with_file(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let error = text(output.stderr);
+        assert!(
+            error.contains("kinds.toml") && error.contains("topisc"),
+            "{error}"
+        );
+    }
+    // What does not need it still works.
+    assert_eq!(with_file(&["check", "--help"]).status.code(), Some(0));
+}

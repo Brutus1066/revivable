@@ -74,6 +74,8 @@ pub struct Wish {
 pub struct Project {
     pub name: Option<Name>,
     pub description: String,
+    /// The first sentence of the README, for a project without a description.
+    pub opening: Option<String>,
     pub stars: u64,
     pub open_issues: u64,
     pub size_kb: u64,
@@ -103,6 +105,14 @@ pub struct Project {
 }
 
 impl Project {
+    /// What it is, in the owner's words. Empty when they say nothing.
+    pub fn about(&self) -> String {
+        match &self.opening {
+            Some(opening) if self.description.is_empty() => format!("README: \"{opening}\""),
+            _ => self.description.clone(),
+        }
+    }
+
     pub fn last_by_person(&self) -> Option<&Commit> {
         self.commits.iter().find(|commit| !commit.is_bot)
     }

@@ -3,7 +3,7 @@
 
 use crate::date::day_of;
 use crate::github::Graph;
-use crate::kinds::{Kind, is_reading, mix};
+use crate::kinds::{Kind, is_about, is_reading, mix};
 use crate::manifest;
 use crate::name::{Name, links};
 use crate::notice;
@@ -56,6 +56,8 @@ fn history(count: usize) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct Filter {
     pub words: Option<String>,
+    /// Not in the README, where many projects name many things.
+    pub skips_readme: bool,
     pub language: Option<String>,
     pub licence: Option<String>,
     pub topic: Option<String>,
@@ -80,7 +82,8 @@ impl Filter {
         if let Some(words) = &self.words {
             // Without `:` and quotes, words cannot become qualifiers.
             let words = words.replace([':', '"', '\\'], " ");
-            let _ = write!(query, "{} in:name,description,readme ", words.trim());
+            let readme = if self.skips_readme { "" } else { ",readme" };
+            let _ = write!(query, "{} in:name,description{readme} ", words.trim());
         }
         let _ = write!(
             query,
@@ -131,24 +134,39 @@ pub fn search(
 /// What a search over several kinds brought back.
 #[derive(Debug, Default)]
 pub struct Mixed {
-    /// Each with the topic it was found under.
-    pub found: Vec<(Name, &'static str)>,
+    /// Each with the topic or the words it was found by.
+    pub found: Vec<(Name, String)>,
     /// Lists of links, courses and the like that were left out.
     pub left_out: usize,
 }
 
-/// The same search under every topic of the kinds, mixed so that each kind and
-/// each topic gets its turn.
+/// One search of a kind.
+#[derive(Clone, Copy)]
+enum By {
+    Topic(&'static str),
+    Words(&'static str),
+}
+
+/// The same search for every topic and all words of the kinds, mixed so that each kind and
+/// each search gets its turn. Without `min_stars`, each kind has its own.
 pub fn search_kinds(
     graph: &dyn Graph,
     kinds: &[&'static Kind],
     filter: &Filter,
+    min_stars: Option<u64>,
     wanted: usize,
 ) -> Result<Mixed, String> {
-    let topics: Vec<&'static str> = kinds.iter().flat_map(|k| k.topics).copied().collect();
+    let searches: Vec<(By, u64)> = kinds
+        .iter()
+        .flat_map(|kind| {
+            let topics = kind.topics.iter().map(|topic| By::Topic(topic));
+            let all = topics.chain(kind.words.iter().map(|words| By::Words(words)));
+            all.map(|by| (by, min_stars.unwrap_or(kind.min_stars)))
+        })
+        .collect();
     // Some are left out or found twice, and small topics run dry.
-    let each = (wanted / topics.len().max(1) * 3 + 12).min(50);
-    let batches: Vec<&[&'static str]> = topics.chunks(TOPICS_PER_QUERY).collect();
+    let each = (wanted / searches.len().max(1) * 3 + 12).min(50);
+    let batches: Vec<&[(By, u64)]> = searches.chunks(TOPICS_PER_QUERY).collect();
     let answers = at_once(&batches, |batch| search_topics(graph, batch, filter, each));
     let mut lists = Vec::new();
     let mut left_out: Vec<Name> = Vec::new();
@@ -161,20 +179,29 @@ pub fn search_kinds(
     let mut lists = lists.into_iter();
     let by_kind = kinds
         .iter()
-        .map(|kind| mix(lists.by_ref().take(kind.topics.len()).collect()))
+        .map(|kind| {
+            let count = kind.topics.len() + kind.words.len();
+            mix(lists.by_ref().take(count).collect())
+        })
         .collect();
     let mut found: Vec<Tagged> = mix(by_kind);
     found.truncate(wanted);
     Ok(Mixed {
-        found: found.into_iter().map(|t| (t.name, t.topic)).collect(),
+        found: found
+            .into_iter()
+            .map(|found| match found.by {
+                By::Topic(topic) => (found.name, topic.to_string()),
+                By::Words(words) => (found.name, format!("\"{words}\"")),
+            })
+            .collect(),
         left_out: mix(vec![left_out]).len(),
     })
 }
 
-/// Two are the same when the name is, whatever topic they came from.
+/// Two are the same when the name is, whatever search they came from.
 struct Tagged {
     name: Name,
-    topic: &'static str,
+    by: By,
 }
 
 impl PartialEq for Tagged {
@@ -183,7 +210,7 @@ impl PartialEq for Tagged {
     }
 }
 
-/// One topic's results: the software, and what is only for reading.
+/// One search's results: the software, and what is only for reading.
 #[derive(Default)]
 struct Topic {
     software: Vec<Tagged>,
@@ -192,18 +219,25 @@ struct Topic {
 
 fn search_topics(
     graph: &dyn Graph,
-    topics: &[&'static str],
+    searches: &[(By, u64)],
     filter: &Filter,
     each: usize,
 ) -> Result<Vec<Topic>, String> {
-    let parts: String = topics
+    let parts: String = searches
         .iter()
         .enumerate()
-        .map(|(i, topic)| {
-            let filter = Filter {
-                topic: Some((*topic).into()),
+        .map(|(i, (by, min_stars))| {
+            let mut filter = Filter {
+                min_stars: *min_stars,
                 ..filter.clone()
             };
+            match by {
+                By::Topic(topic) => filter.topic = Some((*topic).into()),
+                By::Words(words) => {
+                    filter.words = Some((*words).into());
+                    filter.skips_readme = true;
+                }
+            }
             format!(
                 "t{i}: search(type: REPOSITORY, first: {each}, query: {}) {{
                    nodes {{ ... on Repository {{ nameWithOwner description
@@ -217,25 +251,31 @@ fn search_topics(
     if let Some(problem) = answer.problem {
         return Err(format!("the search failed: {problem}"));
     }
-    let read = |(i, topic): (usize, &&'static str)| {
+    let read = |(i, (by, _)): (usize, &(By, u64))| {
         let mut found = Topic::default();
         for node in list(&answer.data[format!("t{i}")]["nodes"]) {
             let Some(name) = name(&node["nameWithOwner"]) else {
                 continue;
             };
             let description = node["description"].as_str().unwrap_or("");
+            let topics = topics_of(node);
+            if let By::Words(words) = by
+                && !is_about(words, &name.to_string(), description, &topics)
+            {
+                continue;
+            }
             // Without any code there is no language.
             if node["primaryLanguage"]["name"].is_null()
-                || is_reading(&name.repo, description, &topics_of(node))
+                || is_reading(&name.repo, description, &topics)
             {
                 found.reading.push(name);
             } else {
-                found.software.push(Tagged { name, topic });
+                found.software.push(Tagged { name, by: *by });
             }
         }
         found
     };
-    Ok(topics.iter().enumerate().map(read).collect())
+    Ok(searches.iter().enumerate().map(read).collect())
 }
 
 pub use wanted::{Asking, confirm, search_asking};
@@ -398,6 +438,11 @@ fn project(value: &Value, since: &str) -> Project {
             .as_ref()
             .and_then(|name| notice::find(readme(value), name)),
         name,
+        opening: if description.trim().is_empty() {
+            notice::opening(readme(value))
+        } else {
+            None
+        },
         description,
         stars: value["stargazerCount"].as_u64().unwrap_or(0),
         open_issues: value["issues"]["totalCount"].as_u64().unwrap_or(0),

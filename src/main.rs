@@ -7,7 +7,7 @@ use revivable::collect::Filter;
 use revivable::date::{today, years_before};
 use revivable::engine::{Engine, Event, Outcome, Request, Sort, surprise};
 use revivable::github::token;
-use revivable::kinds::{self, KINDS, Kind};
+use revivable::kinds::{self, Kind};
 use revivable::mcp;
 use revivable::name::Name;
 use revivable::registry::Http;
@@ -37,6 +37,7 @@ const STYLES: Styles = Styles::styled()
   revivable                              the full-screen view
   revivable wanted --language rust       owners asking for help
   revivable find games media             quiet projects of some kinds
+  revivable find trackers -l php         old BitTorrent tracker code in PHP
   revivable find --surprise              a random corner of GitHub
   revivable check plietar/librespot      everything about one project
   revivable brief request/request        a plan for taking it over
@@ -61,6 +62,8 @@ enum Command {
     /// A mix of quiet projects of some kinds
     #[command(after_help = kinds_help())]
     Find(Find),
+    /// The kinds that find knows, what each one searches, and how to add your own
+    Kinds,
     /// Quiet projects by words, language and more
     Search(Search),
     /// Look closely at one project or several
@@ -118,11 +121,14 @@ enum Command {
 }
 
 fn kinds_help() -> String {
-    let lines: Vec<String> = KINDS
+    let lines: Vec<String> = kinds::all()
         .iter()
         .map(|kind| format!("  {:<11} {}", kind.name, kind.about))
         .collect();
-    format!("Kinds:\n{}", lines.join("\n"))
+    format!(
+        "Kinds:\n{}\n\nrevivable kinds shows what they search, and how to add your own.",
+        lines.join("\n")
+    )
 }
 
 #[derive(Args)]
@@ -133,7 +139,7 @@ struct FilterArgs {
     /// GitHub's short name, such as mit or apache-2.0
     #[arg(long, visible_alias = "licence")]
     license: Option<String>,
-    /// Fewest stars (search: 100, find: 50)
+    /// Fewest stars (search: 100, find: 50, or fewer for kinds with small projects)
     #[arg(long, value_name = "N")]
     min_stars: Option<u64>,
     /// Nothing pushed for this many years (3)
@@ -277,7 +283,12 @@ fn main() -> ExitCode {
             Engine::new(token, !cli.github_only)
         })
     };
+    let needs_kinds = matches!(&cli.command, None | Some(Command::Find(_) | Command::Mcp));
     let result = match cli.command {
+        // Better than leaving out what someone wrote down.
+        _ if needs_kinds && kinds::problem().is_some() => {
+            Err(kinds::problem().unwrap_or_default().to_string())
+        }
         Some(command) => run(engine(), command),
         // Scripts and pipes get the help.
         None if std::io::stdin().is_terminal() && has_screen => {
@@ -343,6 +354,7 @@ fn run(engine: Engine, command: Command) -> Shown {
             };
             list(engine, &request, options.sort, &options.output)
         }
+        Command::Kinds => list_kinds(),
         Command::Find(options) => find(engine, &options),
         Command::Search(options) => {
             let words = options.words.join(" ");
@@ -409,6 +421,40 @@ fn missing(repo: &Name) -> String {
     format!("GitHub has no public repository {repo}; check the spelling")
 }
 
+/// Every kind with its searches, and the file for your own.
+fn list_kinds() -> Shown {
+    if let Some(why) = kinds::problem() {
+        return Err(why.to_string());
+    }
+    let mut out = String::new();
+    for kind in kinds::all() {
+        let stars = match kind.min_stars {
+            0 | 1 => "any number of stars".to_string(),
+            n => format!("{n} stars or more"),
+        };
+        out += &format!("{}: {} ({stars})\n", kind.name, kind.about);
+        out += &format!("  topics  {}\n", kind.topics.join(", "));
+        if !kind.words.is_empty() {
+            out += &format!("  words   {}\n", kind.words.join(", "));
+        }
+        out.push('\n');
+    }
+    if let Some(path) = kinds::file() {
+        let state = if path.exists() {
+            "Your own kinds are in"
+        } else {
+            "For your own kinds, make"
+        };
+        out += &format!(
+            "{state} {}, like this:\n\n{}\n",
+            path.display(),
+            kinds::EXAMPLE
+        );
+        out += "A name from the list above adds your topics and words to that kind.\n";
+    }
+    Ok((out, 0))
+}
+
 fn find(engine: &Engine, options: &Find) -> Shown {
     let mut skip = options.page.skip as usize;
     let mut chosen: Vec<&'static Kind> = Vec::new();
@@ -420,7 +466,7 @@ fn find(engine: &Engine, options: &Find) -> Shown {
     if options.surprise {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let seed = now.map_or(1, |now| now.as_nanos() as u64);
-        (chosen, skip) = surprise(KINDS, seed);
+        (chosen, skip) = surprise(kinds::all(), seed);
         let names: Vec<&str> = chosen.iter().map(|kind| kind.name).collect();
         eprintln!("revivable find {} --skip {skip}", names.join(" "));
     } else if chosen.is_empty() {
@@ -429,6 +475,7 @@ fn find(engine: &Engine, options: &Find) -> Shown {
     let request = Request::Find {
         kinds: chosen,
         filter: options.filter.filter(50, options.active),
+        min_stars: options.filter.min_stars,
         skip,
         limit: options.page.limit as usize,
     };

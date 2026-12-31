@@ -5,7 +5,7 @@ use crate::brief::brief;
 use crate::collect::Filter;
 use crate::date::years_before;
 use crate::engine::{Engine, Request, Sort};
-use crate::kinds::{self, KINDS};
+use crate::kinds;
 use crate::name::Name;
 use crate::report::Item;
 use serde_json::{Value, json};
@@ -74,7 +74,7 @@ fn answer(engine: &Engine, message: &Value) -> Option<Value> {
 }
 
 fn tools() -> Value {
-    let kinds: Vec<&str> = KINDS.iter().map(|kind| kind.name).collect();
+    let kinds: Vec<&str> = kinds::all().iter().map(|kind| kind.name).collect();
     let limit = json!({ "type": "integer", "minimum": 1, "maximum": MOST, "default": 10 });
     let language = json!({ "type": "string", "description": "Programming language, such as rust" });
     let min_stars = json!({ "type": "integer", "minimum": 0 });
@@ -155,11 +155,12 @@ fn call(engine: &Engine, tool: &str, given: &Value) -> Result<String, String> {
                 .collect();
             let mut chosen = named?;
             if chosen.is_empty() {
-                chosen = KINDS.iter().collect();
+                chosen = kinds::all().iter().collect();
             }
             Request::Find {
                 kinds: chosen,
                 filter: filter(50, 3),
+                min_stars: given["min_stars"].as_u64(),
                 skip: 0,
                 limit,
             }

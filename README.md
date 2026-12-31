@@ -48,6 +48,8 @@ Type `revivable`. Choose with the arrow keys and Enter; `?` shows all keys, `o` 
 |---|---|
 | `revivable wanted` | Projects whose owner is looking for a maintainer, with the request |
 | `revivable find games media` | A mix of quiet projects of some kinds |
+| `revivable find trackers -l php` | Old BitTorrent tracker code written in PHP |
+| `revivable kinds` | What each kind searches, and how to add your own |
 | `revivable find --surprise` | A random corner of GitHub, for ideas |
 | `revivable search terminal music` | Quiet projects with your words |
 | `revivable check OWNER/NAME` | Everything about one project, or several |
@@ -121,11 +123,34 @@ Otherwise every answer exits with 0, and errors with 2.
 | `media` | Music, video, pictures and podcasts |
 | `desktop` | Launchers, editors, file and window managers |
 | `learning` | School, languages, maths and recipes |
+| `trackers` | Code for BitTorrent trackers and their websites, old and new |
+| `torrents` | BitTorrent clients, libraries, search and streaming |
+| `seedbox` | Automation: autodl, RSS, rTorrent and Deluge add-ons, Sonarr and friends |
+
+### Old code without labels
+
+Most kinds search GitHub's topics. Those only exist since 2017, and a project given up before that has none, so `trackers`, `torrents` and `seedbox` also search names and descriptions, for words such as `tbdev`, `xbtit` or `autodl irssi`. `trackers` shows projects with any number of stars, because the old ones have few. It finds the source of TorrentBits, TBDev, TorrentTrader, U-232, WhatCD's Gazelle and many smaller ones.
+
+Old PHP code comes with a note when it is from before PHP 7 or PHP 8. Treat an old website as unsafe until you have checked it: run it on your own computer, not on the internet.
+
+### Your own kinds
+
+Make a file `%APPDATA%\revivable\kinds.toml` on Windows, or `~/.config/revivable/kinds.toml` elsewhere:
+
+```toml
+[irc]
+about = "chat clients, bots and bouncers"
+topics = ["irc", "irc-bot", "irc-client"]
+words = ["irc bouncer"]
+min_stars = 20
+```
+
+Then `revivable find irc` works, and `irc` is in the full-screen view too. A name from the table above adds your topics and words to that kind. `REVIVABLE_KINDS` can name another file, for example one you share with friends.
 
 | Option | |
 |---|---|
 | `-l`, `--language NAME` | Such as `rust` or `"c++"` |
-| `--min-stars N` | Fewest stars (`wanted` and `search`: 100, `find`: 50) |
+| `--min-stars N` | Fewest stars (`wanted` and `search`: 100, `find`: 50, or fewer for kinds with small projects) |
 | `--sort ORDER` | `wanted` (most requests and votes), `stars`, `used` (most downloads) or `new` |
 | `--limit N`, `--skip N` | How many to show, and where to start |
 | `--quiet-years N` | Nothing pushed for this many years (`find` and `search`: 3) |
@@ -171,7 +196,7 @@ Enough stars means 10, or one for every 1000 stars of the project if that is mor
 - It can miss a successor, such as a rewrite with a new name that nobody mentions. Read the project's newest issues before you start.
 - It understands requests and notices in English, near the top of a README in the main folder.
 - Downloads count machines as well as people, and RubyGems only gives a total since the beginning.
-- `find` trusts the topics that owners choose, so now and then something lands under the wrong one.
+- `find` trusts the topics and words that owners choose, so now and then something lands under the wrong kind.
 - The licence is GitHub's reading of the file, and its one-line meaning is a summary, not legal advice.
 
 ## What leaves your computer

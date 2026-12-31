@@ -146,8 +146,18 @@ impl Graph for Topics {
         let rust = json!({ "name": "Rust" });
         let mut data = json!({});
         for i in 0..query.matches("search(").count() {
-            let topic = query.split("topic:\\\"").nth(i + 1).unwrap();
-            let topic = topic.split('\\').next().unwrap();
+            let search = query.split("search(").nth(i + 1).unwrap();
+            let topic = match search.split_once("topic:\\\"") {
+                Some((_, rest)) => rest.split('\\').next().unwrap().to_string(),
+                None => {
+                    assert!(
+                        search.contains(" in:name,description stars:>=1 "),
+                        "{search}"
+                    );
+                    let words = search.split_once("query: \"").unwrap().1;
+                    words.split_once(" in:").unwrap().0.replace(' ', "-")
+                }
+            };
             data[format!("t{i}")] = json!({ "nodes": [
                 node("a/shared", rust.clone()),
                 node(&format!("a/{topic}"), rust.clone()),
@@ -166,7 +176,7 @@ impl Graph for Topics {
 fn find_mixes_kinds_and_topics() {
     use revivable::collect::{Filter, search_kinds};
     let kinds = ["osint", "business"].map(|name| revivable::kinds::parse(name).unwrap());
-    let mixed = search_kinds(&Topics, &kinds, &Filter::default(), 1000).unwrap();
+    let mixed = search_kinds(&Topics, &kinds, &Filter::default(), None, 1000).unwrap();
     let topics = kinds[0].topics.len() + kinds[1].topics.len();
     // The shared one comes once, and both lists are left out once.
     assert_eq!(mixed.found.len(), topics + 1);
@@ -178,9 +188,40 @@ fn find_mixes_kinds_and_topics() {
             "{name} {topic}"
         );
     }
-    let is_osint = |i: usize| kinds[0].topics.contains(&mixed.found[i].1);
+    let is_osint = |i: usize| kinds[0].topics.contains(&mixed.found[i].1.as_str());
     assert!(is_osint(0) && !is_osint(1) && is_osint(2) && !is_osint(3));
 
-    let few = search_kinds(&Topics, &kinds, &Filter::default(), 3).unwrap();
+    let few = search_kinds(&Topics, &kinds, &Filter::default(), None, 3).unwrap();
     assert_eq!(few.found.len(), 3);
+}
+
+#[test]
+fn old_projects_are_found_by_words() {
+    use revivable::collect::{Filter, search_kinds};
+    let kind = revivable::kinds::parse("trackers").unwrap();
+    let mixed = search_kinds(&Topics, &[kind], &Filter::default(), None, 1000).unwrap();
+    // Every search brings one of its own; "a/shared" is not about any of the words.
+    let mut names: Vec<&str> = kind.topics.to_vec();
+    let words: Vec<String> = kind.words.iter().map(|w| w.replace(' ', "-")).collect();
+    names.extend(words.iter().map(String::as_str));
+    names.push("shared");
+    names.sort_unstable();
+    names.dedup();
+    let mut found: Vec<&str> = mixed
+        .found
+        .iter()
+        .map(|(name, _)| name.repo.as_str())
+        .collect();
+    found.sort_unstable();
+    assert_eq!(found, names);
+    let by = |repo: &str| {
+        &mixed
+            .found
+            .iter()
+            .find(|(name, _)| name.repo == repo)
+            .unwrap()
+            .1
+    };
+    assert_eq!(by("tbdev"), "\"tbdev\"");
+    assert_eq!(by("private-tracker"), "private-tracker");
 }

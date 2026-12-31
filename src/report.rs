@@ -214,6 +214,7 @@ impl Item {
             "licence_meaning": project.licence.as_deref().and_then(licence::meaning),
             "archived": project.is_archived,
             "last_commit_by_person": last,
+            "active_branch": project.branch,
             "release": release,
             "readme_notice": project.notice.as_ref().map(|n| &n.quote),
             "readme_points_to": points_to,

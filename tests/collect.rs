@@ -13,6 +13,7 @@ struct Fake {
     project: Value,
     other: Value,
     ahead: Value,
+    branches: Value,
     fails_at: Option<&'static str>,
 }
 
@@ -23,6 +24,9 @@ impl Graph for Fake {
         }
         let data = if query.contains("p0:") {
             json!({ "p0": self.project })
+        } else if query.contains("b: repository") {
+            json!({ "b": { "defaultBranchRef": { "name": "main" },
+                "refs": { "nodes": self.branches } } })
         } else if query.contains("w0:") {
             // From 2008 until the year of the answer.
             assert!(query.contains("y2008:") && query.contains("y2026:"));
@@ -32,7 +36,7 @@ impl Graph for Fake {
                 (format!("y{year}"), json!({ "totalCount": count }))
             });
             let years: serde_json::Map<String, Value> = years.collect();
-            json!({ "w0": { "defaultBranchRef": { "target": years } } })
+            json!({ "w0": { "place": { "target": years } } })
         } else if query.contains("same:") {
             json!({
                 "project": { "stars": { "nodes": [] }, "recent": { "nodes": [] } },
@@ -74,6 +78,7 @@ fn fake() -> Fake {
             "stargazerCount": 50, "defaultBranchRef": branch("2026-11-01"),
         }),
         ahead: Value::Null,
+        branches: json!([]),
         fails_at: None,
     }
 }
@@ -100,6 +105,52 @@ fn shared_commits_prove_a_successor() {
     fake.other["isFork"] = json!(true);
     fake.other["parent"] = json!({ "nameWithOwner": "someone/else" });
     assert_eq!(run(&fake).verdict, Verdict::WorthALook);
+}
+
+#[test]
+fn work_on_another_branch_counts() {
+    let side = |name: &str, author: &str, work: u64| {
+        let mut side = branch("2026-12-01");
+        side["name"] = json!(name);
+        let history = &mut side["target"]["history"];
+        history["totalCount"] = json!(work);
+        history["nodes"][0]["oid"] = json!(name);
+        history["nodes"][0]["author"]["name"] = json!(author);
+        side
+    };
+    let look = |fake: &Fake| {
+        let name = Name::parse("old/tool").unwrap();
+        assess(fake, &[name], SINCE).unwrap().remove(0).unwrap()
+    };
+    let mut fake = fake();
+    fake.branches = json!([
+        side("fix-typo", "Ann", 2),
+        side("development", "Ann", 900),
+        side("dependabot/npm", "dependabot[bot]", 950),
+        side("gh-pages", "Ann", 990),
+    ]);
+    // Nothing was pushed for a year, so nobody asks for the branches.
+    fake.project["pushedAt"] = json!("2024-01-01T00:00:00Z");
+    assert_eq!(run(&fake).verdict, Verdict::WorthALook);
+
+    fake.project["pushedAt"] = json!("2026-12-01T00:00:00Z");
+    let found = look(&fake);
+    assert_eq!(found.project.branch.as_deref(), Some("development"));
+    assert_eq!(found.project.last_by_person().unwrap().day, "2026-12-01");
+    assert_eq!(found.project.commits.len(), 2);
+    let decision = decide(&found, SINCE);
+    assert_eq!(decision.verdict, Verdict::StillActive);
+    assert!(decision.reason.contains("development"));
+
+    // Bots and the website alone keep nothing alive.
+    fake.branches = json!([
+        side("dependabot/npm", "dependabot[bot]", 950),
+        side("gh-pages", "Ann", 990),
+    ]);
+    assert_eq!(run(&fake).verdict, Verdict::WorthALook);
+    // Not knowing is not the same as quiet.
+    fake.fails_at = Some("b: repository");
+    assert_eq!(run(&fake).verdict, Verdict::Unclear);
 }
 
 #[test]

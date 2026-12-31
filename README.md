@@ -105,7 +105,7 @@ No AI model is involved, so the same question gives the same answer until GitHub
 
 ## Its life in one line
 
-The small columns next to a project are its commits, one sign for each year up to this one. Busy years stand high and glow, quiet years are dots. An open project shows the same as a chart. The commits are counted on the main branch from 2008 on, bots included.
+The small columns next to a project are its commits, one sign for each year up to this one. Busy years stand high and glow, quiet years are dots. An open project shows the same as a chart. The commits are counted from 2008 on, bots included, on the main branch or on the one where the work goes on.
 
 ## The takeover plan
 
@@ -195,7 +195,7 @@ Then `revivable find irc` works, and `irc` is in the full-screen view too. A nam
 | Answer | Meaning |
 |---|---|
 | **OWNER ASKS FOR A MAINTAINER** | In an open issue, the README or the description. Read the request: sometimes it is only for a part, such as a plugin. |
-| **WORTH A LOOK** | It is quiet, it has a licence GitHub recognises, and no successor was found. Quiet means no work by a person for a year, or a README or archive mark that says it stopped. |
+| **WORTH A LOOK** | It is quiet, it has a licence GitHub recognises, and no successor was found. Quiet means no work by a person for a year on any branch, or a README or archive mark that says it stopped. |
 | **NO CLEAR LICENCE** | The same, but GitHub finds no licence or does not recognise it. Sort that out first. |
 | **MOVED ON** | Someone carries it on, and it says who. |
 | **STILL ACTIVE** | People have worked on it in the last year. |

@@ -598,6 +598,12 @@ pub fn detail(item: &Item, width: usize) -> Vec<Line> {
     if let Some(commit) = project.last_by_person() {
         out.row("", &[(Role::Quiet, &shorten(&commit.title, 72))]);
     }
+    if let Some(branch) = &project.branch {
+        out.row(
+            "branch",
+            &[(Role::Plain, branch), (Role::Quiet, ", not the main one")],
+        );
+    }
     if let Some(day) = &project.created {
         out.row("began", &[(Role::Plain, day)]);
     }

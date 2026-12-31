@@ -183,6 +183,7 @@ fn item(value: &Value, today: &str) -> Option<Item> {
             container: has["docker"] == true,
         },
         created: day(&value["created"]),
+        branch: text(&value["active_branch"]),
         people: value["contributors"].as_u64().unwrap_or(0),
         ask: ask(&value["owner_asks"]),
         years: each(&value["commits_by_year"], |year| {
@@ -286,6 +287,7 @@ mod tests {
                 "downloads_period": "month", "deprecated": null },
             "commits_by_year": [{ "year": 2015, "commits": 8 }, { "year": 2016, "commits": 0 }],
             "created": "2015-01-01", "contributors": 3, "fully_read": true,
+            "active_branch": "next",
         })
     }
 
@@ -307,6 +309,7 @@ mod tests {
             "owner_last_seen",
             "package",
             "created",
+            "active_branch",
         ] {
             bare[key] = Value::Null;
         }

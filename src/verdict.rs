@@ -91,13 +91,18 @@ pub struct Project {
     pub parent: Option<Name>,
     /// The day it began.
     pub created: Option<String>,
+    /// The day anything was last pushed, to any branch and by anyone.
+    pub pushed: Option<String>,
     /// People GitHub knows to have contributed.
     pub people: u64,
     pub ask: Option<Ask>,
     /// Packages its own files say it publishes, not yet looked up.
     pub packages: Vec<Package>,
-    /// The newest on the default branch, newest first.
+    /// The newest on the default branch, newest first. Those of `branch` stand
+    /// before them.
     pub commits: Vec<Commit>,
+    /// Where people work when the default branch is quiet.
+    pub branch: Option<String>,
     pub has_more_commits: bool,
     /// Commits by year, from the first year with any. Empty when not known.
     pub years: Vec<(u32, u64)>,
@@ -274,8 +279,12 @@ fn judge(
         return (Verdict::OwnerAsks, reason);
     }
     if project.is_lively(since) {
-        let reason = "People have worked on it in the last year.";
-        return (Verdict::StillActive, reason.into());
+        let place = match &project.branch {
+            Some(branch) => format!(", on its branch {branch}"),
+            None => String::new(),
+        };
+        let reason = format!("People have worked on it in the last year{place}.");
+        return (Verdict::StillActive, reason);
     }
     if project.notice.as_ref().is_some_and(|n| n.moved_away) {
         let reason = "Its README points to a successor outside GitHub, which was not checked.";

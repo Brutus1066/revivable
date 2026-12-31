@@ -346,9 +346,70 @@ pub fn assess(
     }
     Ok(at_once(&all, |item| {
         let mut item = item.clone()?;
+        find_branch(graph, &mut item, since);
         find_relatives(graph, &mut item, since);
         Some(item)
     }))
+}
+
+/// Some projects work on a branch of their own and leave the default one alone
+/// between releases. They only look quiet.
+fn find_branch(graph: &dyn Graph, item: &mut Evidence, since: &str) {
+    let project = &item.project;
+    let was_pushed = project.pushed.as_deref().is_some_and(|day| day >= since);
+    if !was_pushed || project.is_archived || project.is_lively(since) {
+        return;
+    }
+    let Some(name) = project.name.clone() else {
+        return;
+    };
+    let fields = format!(
+        "defaultBranchRef {{ name }}
+         refs(refPrefix: \"refs/heads/\", first: 100) {{ nodes {{ name target {{ ... on Commit {{
+           history(first: 10, since: \"{since}T00:00:00Z\") {{ totalCount nodes {{
+             oid committedDate messageHeadline author {{ name user {{ login }} }}
+           }} }} }} }} }} }}"
+    );
+    let answer = match graph.ask(&format!("{{ {} }}", repository("b", &name, &fields))) {
+        Ok(answer) => answer,
+        Err(e) => {
+            item.problem = Some(e);
+            return;
+        }
+    };
+    let own = &answer.data["b"]["defaultBranchRef"]["name"];
+    // The one with the most work. A website is not work on the project.
+    let busiest = list(&answer.data["b"]["refs"]["nodes"])
+        .iter()
+        .filter(|branch| branch["name"] != *own && branch["name"] != "gh-pages")
+        .filter_map(|branch| {
+            let history = &branch["target"]["history"];
+            let commits = read_commits(history);
+            let has_people = commits.iter().any(|commit| !commit.is_bot);
+            let work = history["totalCount"].as_u64()?;
+            has_people.then_some((work, branch["name"].as_str()?, commits))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0));
+    let Some((_, branch, mut commits)) = busiest else {
+        // It may only have been the part that could not be read.
+        item.problem = item.problem.take().or(answer.problem);
+        return;
+    };
+    let place = format!(
+        "ref(qualifiedName: {})",
+        quoted(&format!("refs/heads/{branch}"))
+    );
+    let years = commits_by_year(graph, &[name], since, &place).pop();
+    let project = &mut item.project;
+    if let Some(years) = years.filter(|years| !years.is_empty()) {
+        project.years = years;
+    }
+    project.branch = Some(branch.to_string());
+    project
+        .commits
+        .retain(|known| commits.iter().all(|new| new.sha != known.sha));
+    commits.append(&mut project.commits);
+    project.commits = commits;
 }
 
 fn find_relatives(graph: &dyn Graph, item: &mut Evidence, since: &str) {
@@ -383,7 +444,7 @@ fn projects(
 ) -> Result<Vec<Option<Evidence>>, String> {
     let newest = format!("first: {NEWEST}, orderBy: {{ field: CREATED_AT, direction: DESC }}");
     let fields = format!(
-        "nameWithOwner description stargazerCount isArchived diskUsage createdAt
+        "nameWithOwner description stargazerCount isArchived diskUsage createdAt pushedAt
          mentionableUsers {{ totalCount }}
          parent {{ nameWithOwner }} primaryLanguage {{ name }} licenseInfo {{ spdxId }}
          homepageUrl repositoryTopics(first: 20) {{ nodes {{ topic {{ name }} }} }}
@@ -407,7 +468,7 @@ fn projects(
         .collect();
     // At the same time, so that it costs no waiting.
     let (answer, mut years) = std::thread::scope(|scope| {
-        let years = scope.spawn(|| commits_by_year(graph, batch, since));
+        let years = scope.spawn(|| commits_by_year(graph, batch, since, "defaultBranchRef"));
         let answer = graph.ask(&format!("{{ {parts} }}"));
         (answer, years.join().unwrap_or_default())
     });
@@ -435,7 +496,12 @@ const FIRST_YEAR: u32 = 2008;
 
 /// How many commits each year brought, from the first year with any until this
 /// one. Nice to have, so what fails is left empty.
-fn commits_by_year(graph: &dyn Graph, batch: &[Name], since: &str) -> Vec<Vec<(u32, u64)>> {
+fn commits_by_year(
+    graph: &dyn Graph,
+    batch: &[Name],
+    since: &str,
+    place: &str,
+) -> Vec<Vec<(u32, u64)>> {
     let last = since[..4].parse().unwrap_or(FIRST_YEAR) + 1;
     let years: String = (FIRST_YEAR..=last)
         .map(|year| {
@@ -445,7 +511,7 @@ fn commits_by_year(graph: &dyn Graph, batch: &[Name], since: &str) -> Vec<Vec<(u
             )
         })
         .collect();
-    let fields = format!("defaultBranchRef {{ target {{ ... on Commit {{ {years} }} }} }}");
+    let fields = format!("place: {place} {{ target {{ ... on Commit {{ {years} }} }} }}");
     let parts: String = batch
         .iter()
         .enumerate()
@@ -455,7 +521,7 @@ fn commits_by_year(graph: &dyn Graph, batch: &[Name], since: &str) -> Vec<Vec<(u
         return Vec::new();
     };
     let read = |i: usize| {
-        let target = &answer.data[format!("w{i}")]["defaultBranchRef"]["target"];
+        let target = &answer.data[format!("w{i}")]["place"]["target"];
         let counts: Option<Vec<(u32, u64)>> = (FIRST_YEAR..=last)
             .map(|year| Some((year, target[format!("y{year}")]["totalCount"].as_u64()?)))
             .collect();
@@ -533,6 +599,8 @@ fn project(value: &Value, since: &str) -> Project {
         setup: setup(value),
         parent: self::name(&value["parent"]["nameWithOwner"]),
         commits: commits(value),
+        pushed: value["pushedAt"].as_str().and_then(day_of),
+        branch: None,
         // Asked for separately.
         years: Vec::new(),
         has_more_commits: history["pageInfo"]["hasNextPage"]
@@ -629,6 +697,10 @@ fn names(nodes: &Value) -> Vec<Name> {
 }
 
 fn commits(value: &Value) -> Vec<Commit> {
+    read_commits(&value["defaultBranchRef"]["target"]["history"])
+}
+
+fn read_commits(history: &Value) -> Vec<Commit> {
     let read = |node: &Value| {
         let author = &node["author"];
         let is_bot = [&author["name"], &author["user"]["login"]]
@@ -642,10 +714,7 @@ fn commits(value: &Value) -> Vec<Commit> {
             is_bot,
         })
     };
-    list(&value["defaultBranchRef"]["target"]["history"]["nodes"])
-        .iter()
-        .filter_map(read)
-        .collect()
+    list(&history["nodes"]).iter().filter_map(read).collect()
 }
 
 fn is_bot(name: &str) -> bool {

@@ -12,8 +12,9 @@
 - Changed: `search` shows projects that say the words about themselves before those that only mention them in the README, and leaves out link lists and courses. `--raw` still gives everything.
 - New: a project without a description is introduced by the first sentence of its README.
 - New: a note when PHP code is from before PHP 7 or PHP 8, or Python code from the time of Python 2. The takeover plan says how to try old websites safely.
+- Fixed: projects that work on a branch of their own, such as `development`, and leave the main one alone between releases no longer count as quiet. The answer names the branch.
 - The full-screen view shows what a kind searches before you start, and `l` sets the language there too.
-- JSON has new fields: `readme_opening`, `aged`, `commits_by_year` and `since_kept`. `found_under` can now be words in quotes. None were removed or renamed.
+- JSON has new fields: `active_branch`, `readme_opening`, `aged`, `commits_by_year` and `since_kept`. `found_under` can now be words in quotes. None were removed or renamed.
 
 ## 2.1.0 - 2026-12-24
 

@@ -340,9 +340,17 @@ impl Engine {
         if !items.is_empty() {
             let topics: usize = kinds.iter().map(|kind| kind.topics.len()).sum();
             let words: usize = kinds.iter().map(|kind| kind.words.len()).sum();
-            let mut note = format!("A mix from {topics} GitHub topics");
+            let some = |count: usize, one: &str, many: &str| match count {
+                1 => format!("1 {one}"),
+                n => format!("{n} {many}"),
+            };
+            let mut note = format!(
+                "A mix from {}",
+                some(topics, "GitHub topic", "GitHub topics")
+            );
             if words > 0 {
-                note += &format!(" and {words} searches by words");
+                let words = some(words, "search by words", "searches by words");
+                note += &format!(" and {words}");
             }
             note += ".";
             if mixed.left_out > 0 {

@@ -182,7 +182,7 @@ Then `revivable find irc` works, and `irc` is in the full-screen view too. A nam
 | `--github-only` | Do not ask the package registries |
 | `--ascii` | Plain letters instead of stars and bars |
 
-`revivable COMMAND --help` lists what each command takes. The full-screen view has four colour themes: `ember`, `tide`, the light `paper`, and `terminal`, which uses your terminal's own colours. `t` changes them and the choice is remembered; `REVIVABLE_THEME` sets one. `NO_COLOR` turns colours off. Checking 16 projects takes about half a minute; in the full-screen view they appear as they come in.
+`revivable COMMAND --help` lists what each command takes. The full-screen view has six colour themes: `ember`, `tide`, `phosphor`, `orchid`, the light `paper`, and `terminal`, which uses your terminal's own colours and background. `t` changes them and the choice is remembered; `REVIVABLE_THEME` sets one. `NO_COLOR` turns colours off, until you choose a theme. Checking 16 projects takes about half a minute; in the full-screen view they appear as they come in.
 
 ## The answers
 

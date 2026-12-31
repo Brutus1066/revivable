@@ -8,6 +8,7 @@ use crate::engine::{Engine, Event, Outcome, Request, Sort, arrange, surprise};
 use crate::kept::{self, Kept, Shortlist};
 use crate::kinds::{self, Kind};
 use crate::like::Pulse;
+use crate::logo;
 use crate::name::Name;
 use crate::report::{self, Item, clean};
 use crate::theme::{self, THEMES};
@@ -15,8 +16,9 @@ use crate::verdict::Verdict;
 use crate::view::{self, Role, cut, short_number};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::style::force_color_output;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Style, Stylize};
 use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
@@ -181,13 +183,19 @@ pub struct App {
     says: Option<(Role, String)>,
     shows_help: bool,
     has_color: bool,
+    has_all_colors: bool,
     tick: usize,
     is_over: bool,
 }
 
 pub fn run(engine: Engine) -> Result<(), String> {
     let mut app = App::new(engine);
-    app.theme = theme::first();
+    let start = theme::start();
+    app.theme = start.theme;
+    app.has_color = start.has_color;
+    app.has_all_colors = start.has_all_colors;
+    // Otherwise the library below looks at NO_COLOR itself, and only once.
+    force_color_output(true);
     match Shortlist::usual().and_then(|list| Ok((list.read()?, list))) {
         Ok((kept, list)) => (app.kept, app.shortlist) = (kept, Some(list)),
         // Better said now than when a project is lost.
@@ -240,7 +248,8 @@ impl App {
             remembers_theme: false,
             says: None,
             shows_help: false,
-            has_color: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
+            has_color: true,
+            has_all_colors: true,
             tick: 0,
             is_over: false,
         }
@@ -523,17 +532,33 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.is_over = true,
             KeyCode::Char('?') | KeyCode::F(1) => self.shows_help = true,
-            KeyCode::Char('t') => {
-                self.theme = (self.theme + 1) % THEMES.len();
-                self.remembers_theme = true;
-                self.says = Some((Role::Accent, format!("theme: {}", THEMES[self.theme].name)));
-            }
+            KeyCode::Char('t') => self.next_theme(1),
+            KeyCode::Char('T') => self.next_theme(THEMES.len() - 1),
             code => match self.screen {
                 Screen::Home => self.press_home(code),
                 Screen::Kinds => self.press_kinds(code),
                 Screen::Results => self.press_results(code),
             },
         }
+    }
+
+    fn next_theme(&mut self, by: usize) {
+        // Whoever asks for a theme wants colours, whatever NO_COLOR says; the
+        // first one is the one that was named all along.
+        if self.has_color {
+            self.theme = (self.theme + by) % THEMES.len();
+        }
+        self.has_color = true;
+        self.remembers_theme = true;
+        let names = THEMES.iter().enumerate().map(|(i, theme)| {
+            if i == self.theme {
+                format!("[{}]", theme.name)
+            } else {
+                theme.name.to_string()
+            }
+        });
+        let names = names.collect::<Vec<_>>().join("  ");
+        self.says = Some((Role::Accent, format!("theme  {names}")));
     }
 
     fn type_in(&mut self, code: KeyCode) {
@@ -731,8 +756,15 @@ impl App {
 
     /// `NO_COLOR` leaves only bold, dim and reversed.
     fn without_color(&self, style: Style) -> Style {
-        if self.has_color {
+        if self.has_color && self.has_all_colors {
             return style;
+        }
+        if self.has_color {
+            return Style {
+                fg: style.fg.map(theme::nearest),
+                bg: style.bg.map(theme::nearest),
+                ..style
+            };
         }
         Style {
             fg: None,
@@ -806,7 +838,17 @@ impl App {
         Block::bordered()
             .border_set(set)
             .border_style(self.without_color(THEMES[self.theme].border(is_active)))
-            .title(self.span(Role::Strong, title))
+            .title(
+                self.span(
+                    if is_active {
+                        Role::Accent
+                    } else {
+                        Role::Strong
+                    },
+                    title,
+                )
+                .bold(),
+            )
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
@@ -848,7 +890,12 @@ impl App {
             // The name stands right below, and larger.
             spans.drain(..2);
         }
-        let right = format!("{} kept   {} ", self.kept.len(), THEMES[self.theme].name);
+        let theme = if self.has_color {
+            THEMES[self.theme].name
+        } else {
+            "no colours"
+        };
+        let right = format!("{} kept   {theme} ", self.kept.len());
         let room = usize::from(area.width).saturating_sub(24 + right.width());
         if let (Screen::Results, Some(results)) = (self.screen, &self.results) {
             let command = cut(&clean(&results.command), room);
@@ -945,7 +992,34 @@ impl App {
         view::is_rich() && width >= 40 && height >= 26
     }
 
-    /// The name, from cold to glowing.
+    fn draw_large_logo(&self, frame: &mut Frame, area: Rect) {
+        let name = Rect {
+            x: area.x + 2,
+            width: logo::WIDTH,
+            ..area
+        };
+        let theme = &THEMES[self.theme];
+        let fit = |style| self.without_color(style);
+        logo::draw(frame.buffer_mut(), name, theme, self.tick, fit);
+        let left = logo::WIDTH + 6;
+        if area.width >= left + 30 {
+            let lines = vec![
+                Line::from(self.span(Role::Strong, SAYS[0])),
+                Line::from(self.span(Role::Strong, SAYS[1])),
+                Line::default(),
+                Line::from(self.span(Role::Quiet, "From ash to ember.")),
+            ];
+            let place = Rect {
+                x: area.x + left,
+                y: area.y + 2,
+                width: area.width - left,
+                height: 4,
+            };
+            frame.render_widget(Paragraph::new(lines), place);
+        }
+    }
+
+    /// The same in a small window.
     fn draw_logo(&self, frame: &mut Frame, area: Rect) {
         const LETTERS: [[&str; 2]; 9] = [
             ["█▀█", "█▀▄"],
@@ -958,7 +1032,6 @@ impl App {
             ["█  ", "█▄▄"],
             ["█▀▀", "██▄"],
         ];
-        let says = ["Open source that went quiet,", "and who could carry it on."];
         let line = |row: usize| {
             let mut spans = vec![Span::raw("  ")];
             for (i, letter) in LETTERS.iter().enumerate() {
@@ -966,7 +1039,7 @@ impl App {
                 spans.push(self.span(heat, format!("{} ", letter[row])));
             }
             if area.width >= 74 {
-                spans.push(self.span(Role::Quiet, format!("   {}", says[row])));
+                spans.push(self.span(Role::Quiet, format!("   {}", SAYS[row])));
             }
             Line::from(spans)
         };
@@ -1025,9 +1098,15 @@ impl App {
     fn draw_home(&self, frame: &mut Frame, area: Rect) {
         let mut area = area;
         if Self::has_logo(area.width, frame.area().height) {
-            let [logo, rest] =
-                Layout::vertical([Constraint::Length(4), Constraint::Min(3)]).areas(area);
-            self.draw_logo(frame, logo);
+            let is_large = area.height >= 30 && area.width >= logo::WIDTH + 4;
+            let height = if is_large { logo::ROWS + 1 } else { 4 };
+            let rows = [Constraint::Length(height), Constraint::Min(3)];
+            let [top, rest] = Layout::vertical(rows).areas(area);
+            if is_large {
+                self.draw_large_logo(frame, top);
+            } else {
+                self.draw_logo(frame, top);
+            }
             area = rest;
         }
         let (left, right) = Self::columns(area, 42, 36);
@@ -1533,7 +1612,7 @@ impl App {
             ("/", "show only some of the list"),
             ("n", "the next ones"),
             ("l", "language, before a search"),
-            ("t", "the next colour theme"),
+            ("t, T", "the next colour theme, or the one before"),
             ("q, ctrl+c", "quit"),
         ];
         let mut lines = vec![Line::default()];
@@ -1549,6 +1628,8 @@ impl App {
         frame.render_widget(Paragraph::new(lines).block(self.block("Keys", true)), popup);
     }
 }
+
+const SAYS: [&str; 2] = ["Open source that went quiet,", "and who could carry it on."];
 
 const NO_SHORTLIST: &str = "the shortlist could not be read, so nothing is changed";
 
@@ -1859,8 +1940,8 @@ mod tests {
         let mut app = with_results(&[("a/first", 9000)]);
         for has_color in [true, false] {
             app.has_color = has_color;
-            for _ in 0..THEMES.len() {
-                press(&mut app, "t");
+            for theme in 0..THEMES.len() {
+                app.theme = theme;
                 let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
                 terminal.draw(|frame| app.draw(frame)).unwrap();
                 let cells = &terminal.backend().buffer().content;
@@ -1871,6 +1952,20 @@ mod tests {
                 assert_eq!(cells.iter().all(is_plain), !has_color);
             }
         }
+    }
+
+    #[test]
+    fn asking_for_a_theme_brings_colours_back() {
+        let mut app = app();
+        (app.theme, app.has_color) = (0, false);
+        assert!(screen(&mut app, 120, 30).contains("no colours"));
+        press(&mut app, "t");
+        let text = screen(&mut app, 120, 30);
+        assert!(app.has_color && text.contains("[ember]"), "{text}");
+        press(&mut app, "t");
+        assert!(screen(&mut app, 120, 30).contains("[tide]"));
+        press(&mut app, "TT");
+        assert!(screen(&mut app, 120, 30).contains("[terminal]"));
     }
 
     #[test]

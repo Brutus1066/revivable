@@ -10,6 +10,7 @@ pub mod kept;
 pub mod kinds;
 pub mod licence;
 pub mod like;
+pub mod logo;
 pub mod manifest;
 pub mod mcp;
 pub mod name;

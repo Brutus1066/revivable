@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.2.0 - unreleased
+## 2.2.0 - 2026-12-31
 
 - New kinds for `find`: `trackers` (code for BitTorrent trackers and their websites), `torrents` (clients, libraries, search and streaming) and `seedbox` (autodl, RSS, rTorrent and Deluge add-ons, Sonarr and friends).
 - New: these kinds also search names and descriptions, because projects given up before 2017 have no GitHub topics. Each kind has its own fewest stars.

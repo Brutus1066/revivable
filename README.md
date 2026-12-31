@@ -220,7 +220,7 @@ Enough stars means 10, or one for every 1000 stars of the project if that is mor
 
 Requests to GitHub, with your token (the weekly list is fetched without it), and requests to the package registries (npm, crates.io, PyPI and pypistats.org, Packagist, RubyGems), which only see package names and never your token. `--github-only` leaves the registries out. `deps` sends the names of your direct dependencies, so do not use it on a folder whose dependencies are secret.
 
-It changes nothing anywhere: it never posts, forks or stars. Private repositories are left out.
+It changes nothing on GitHub: it never posts, forks or stars. Your shortlist and colour theme are small files on your own computer, and are sent nowhere; only the names on the shortlist are looked up on GitHub when you open it. Private repositories are left out.
 
 ## Is your project on the list, or missing?
 

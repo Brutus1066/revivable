@@ -2,7 +2,9 @@
 
 Popular open-source projects ask for a new maintainer every week, and hardly anyone sees it. revivable finds them, right in your terminal: projects whose **owner is asking for help**, and quiet ones that people still download by the million.
 
-![The full-screen view: owners who ask for a maintainer on the left, everything about one project on the right](https://raw.githubusercontent.com/Brutus1066/revivable/main/docs/revivable.gif)
+![revivable in a terminal: it changes its colours, lists quiet torrent trackers, opens the dead WhatCD Gazelle, and finds the version that is still alive](https://raw.githubusercontent.com/Brutus1066/revivable/main/docs/revivable.gif)
+
+*Real answers from GitHub on 31 December 2026; the waiting is shortened.*
 
 Found on 23 December 2026, with the owner's own words:
 
@@ -92,6 +94,8 @@ $ revivable deps .
 ## More like this
 
 `revivable like OWNER/NAME`, or `m` in the full-screen view, finds projects that say the same about themselves: shared topics, and shared words in the name and description, where rare ones count for more. Every result says what it shares. For [autodl-irssi](https://github.com/autodl-community/autodl-irssi), which stopped in 2020, it finds the living [autobrr](https://github.com/autobrr/autobrr); for WhatCD's Gazelle, the version OPSnet still works on. `--pulse active` shows only the living ones, `--pulse quiet` only the quiet ones.
+
+![A list of projects like WhatCD Gazelle, each with its commits by year](https://raw.githubusercontent.com/Brutus1066/revivable/main/docs/like.png)
 
 No AI model is involved, so the same question gives the same answer until GitHub changes. A project that says little about itself finds little.
 
@@ -183,6 +187,8 @@ Then `revivable find irc` works, and `irc` is in the full-screen view too. A nam
 | `--ascii` | Plain letters instead of stars and bars |
 
 `revivable COMMAND --help` lists what each command takes. The full-screen view has six colour themes: `ember`, `tide`, `phosphor`, `orchid`, the light `paper`, and `terminal`, which uses your terminal's own colours and background. `t` changes them and the choice is remembered; `REVIVABLE_THEME` sets one. `NO_COLOR` turns colours off, until you choose a theme. Checking 16 projects takes about half a minute; in the full-screen view they appear as they come in.
+
+![Four of the colour themes: tide, phosphor, orchid and paper](https://raw.githubusercontent.com/Brutus1066/revivable/main/docs/themes.png)
 
 ## The answers
 
